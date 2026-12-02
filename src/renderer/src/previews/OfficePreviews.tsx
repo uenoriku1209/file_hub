@@ -687,48 +687,6 @@ function PptxSimple({ path }: { path: string }): React.JSX.Element {
 }
 
 /* ---------- 画像 / テキスト ---------- */
-const MIME: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  bmp: 'image/bmp',
-  webp: 'image/webp',
-  svg: 'image/svg+xml'
-}
-
-export function ImagePreview({ path, ext }: { path: string; ext: string }): React.JSX.Element {
-  const [url, setUrl] = useState('')
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let u = ''
-    let alive = true
-    setUrl('')
-    setError('')
-    window.api
-      .readBytes(path)
-      .then((b) => {
-        if (!alive) return
-        u = URL.createObjectURL(
-          new Blob([b as BlobPart], { type: MIME[ext] ?? 'application/octet-stream' })
-        )
-        setUrl(u)
-      })
-      .catch((e) => alive && setError(errorMessage(e)))
-    return () => {
-      alive = false
-      if (u) URL.revokeObjectURL(u)
-    }
-  }, [path, ext])
-  if (error) return <ErrorState text={error} />
-  if (!url) return <Loading />
-  return (
-    <div className="image-view">
-      <img src={url} alt="" />
-    </div>
-  )
-}
-
 export function TextPreview({ path }: { path: string }): React.JSX.Element {
   const { data, error } = useLoad<string>(path, async (p) =>
     decodeText(await window.api.readBytes(p, 2 * 1024 * 1024))

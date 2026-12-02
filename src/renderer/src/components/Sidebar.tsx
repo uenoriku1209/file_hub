@@ -1,9 +1,9 @@
-import { FileText, Code2, Command, Sun, Moon, FolderTree, Files, Eye } from 'lucide-react'
+import { FileText, Code2, Command, Sun, Moon, FolderTree, Files, Eye, Settings } from 'lucide-react'
 import { PANE_LABEL, type BrowserPage, type PaneId } from '../lib/layout'
 
 const PANE_ICON: Record<PaneId, typeof FileText> = { tree: FolderTree, list: Files, panel: Eye }
 
-export type PageId = 'office' | 'code' | 'commands'
+export type PageId = 'office' | 'code' | 'commands' | 'settings'
 
 const NAV: { id: PageId; label: string; icon: typeof FileText }[] = [
   { id: 'office', label: 'Office', icon: FileText },
@@ -83,6 +83,16 @@ export function Sidebar({
       </nav>
 
       <div className="sidebar-bottom">
+        <button
+          className={`nav-item ${page === 'settings' ? 'active' : ''}`}
+          onClick={() => onPage('settings')}
+          title="設定（画面の色）"
+        >
+          <span className="nav-icon">
+            <Settings size={20} strokeWidth={1.8} />
+          </span>
+          <span className="nav-label">設定</span>
+        </button>
         <button
           className={`theme-switch ${theme === 'dark' ? 'on' : ''}`}
           onClick={onToggleTheme}

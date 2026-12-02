@@ -1,0 +1,124 @@
+/**
+ * 右下の丸ボタン (とショートカット) から開く機能の画面。Office / Code の両方で使う。
+ * Git と一括整理はファイル一覧の中で開くので FileBrowser 側で扱う。
+ */
+import { useEffect, useState } from 'react'
+import type { FsEntry } from '../../../shared/types'
+import type { BrowserState } from '../lib/browserState'
+import type { ActionId } from '../lib/shortcuts'
+import { useToast } from '../lib/toast'
+import { basename, parentDir } from '../lib/format'
+import { NewFileModal } from './NewFileModal'
+import { NewProjectModal } from './NewProjectModal'
+import { PdfConvertModal, pdfConvertible } from './PdfConvertModal'
+import { AiPanel } from './AiPanel'
+
+interface Props {
+  action: { id: ActionId; nonce: number } | null
+  rootDir: string | null
+  state: BrowserState
+  /** 選択中のもの */
+  selection: FsEntry[]
+  /** 一覧に表示中のファイル */
+  visibleFiles: FsEntry[]
+  /** 外から開くとき (プレビューの「PDF化」ボタンなど) */
+  pdfRequest?: { files: FsEntry[]; nonce: number } | null
+}
+
+export function ActionHost({
+  action,
+  rootDir,
+  state,
+  selection,
+  visibleFiles,
+  pdfRequest
+}: Props): React.JSX.Element | null {
+  const toast = useToast()
+  const [open, setOpen] = useState<ActionId | null>(null)
+  const [pdfTargets, setPdfTargets] = useState<FsEntry[] | null>(null)
+
+  useEffect(() => {
+    if (!action) return
+    if (!rootDir) {
+      toast('error', '先にフォルダを選択してください')
+      return
+    }
+    if (action.id === 'pdf') {
+      const fromSel = pdfConvertible(selection.filter((s) => !s.isDir))
+      const targets = fromSel.length ? fromSel : pdfConvertible(visibleFiles)
+      if (!targets.length) toast('info', 'PDF に変換できるファイルがありません')
+      else setPdfTargets(targets)
+    } else if (action.id === 'newFile' || action.id === 'project' || action.id === 'ai')
+      setOpen(action.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [action])
+
+  useEffect(() => {
+    if (pdfRequest) setPdfTargets(pdfRequest.files)
+  }, [pdfRequest])
+
+  const dir = state.currentDir || rootDir || ''
+  return (
+    <>
+      {pdfTargets && (
+        <PdfConvertModal
+          files={pdfTargets}
+          onClose={() => setPdfTargets(null)}
+          onFinished={state.refresh}
+        />
+      )}
+      {open === 'newFile' && rootDir && (
+        <NewFileModal
+          dir={dir}
+          onClose={() => setOpen(null)}
+          onCreated={async (path, openAfter) => {
+            setOpen(null)
+            toast('success', `${basename(path)} を作成しました`)
+            state.setCurrentDir(parentDir(path))
+            state.refresh()
+            try {
+              const list = await window.api.listDir(parentDir(path))
+              const created = list.find((x) => x.path === path)
+              if (created) state.setSelected(created)
+            } catch {
+              /* noop */
+            }
+            if (openAfter) window.api.openPath(path).catch(() => {})
+          }}
+        />
+      )}
+      {open === 'project' && rootDir && (
+        <NewProjectModal
+          parentDir={dir}
+          onClose={() => setOpen(null)}
+          onCreated={state.refresh}
+          onOpen={(d) => {
+            state.setSelected(null)
+            state.setCurrentDir(d)
+          }}
+        />
+      )}
+      {open === 'ai' && rootDir && (
+        <AiPanel
+          rootDir={rootDir}
+          currentDir={dir}
+          selection={selection.filter((s) => !s.isDir)}
+          onClose={() => setOpen(null)}
+          onOpenFile={async (path) => {
+            setOpen(null)
+            const d = parentDir(path)
+            state.setCurrentDir(d)
+            try {
+              const list = await window.api.listDir(d)
+              const f = list.find((x) => x.path === path)
+              if (f) state.setSelected(f)
+            } catch {
+              /* noop */
+            }
+          }}
+          onChanged={state.refresh}
+        />
+      )}
+    </>
+  )
+}

@@ -1,4 +1,5 @@
 import './assets/app.css'
+import './assets/design.css'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 

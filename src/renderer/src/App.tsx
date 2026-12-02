@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
-import type { FsEntry } from '../../shared/types'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Sidebar, type PageId } from './components/Sidebar'
 import {
   parseLayout,
@@ -11,50 +10,19 @@ import {
 import { OfficePage } from './pages/OfficePage'
 import { CodePage } from './pages/CodePage'
 import { CommandsPage } from './pages/CommandsPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { RadialMenu } from './components/RadialMenu'
+import { applyColors, parseOverrides, type ColorOverrides } from './lib/colors'
 import { ToastProvider, useToast } from './lib/toast'
 import { errorMessage } from './lib/format'
+import { store } from './lib/store'
+import { useBrowserState } from './lib/browserState'
+import { ACTIONS, MENU_SHORTCUT, comboOf, parseShortcuts, type ActionId } from './lib/shortcuts'
+
+export type { BrowserState } from './lib/browserState'
 
 type Theme = 'light' | 'dark'
-
-/** localStorage の読み書き (失敗しても動くように) */
-const store = {
-  get(key: string): string | null {
-    try {
-      return localStorage.getItem(key)
-    } catch {
-      return null
-    }
-  },
-  set(key: string, value: string): void {
-    try {
-      localStorage.setItem(key, value)
-    } catch {
-      /* noop */
-    }
-  }
-}
-
-export interface BrowserState {
-  currentDir: string
-  setCurrentDir: (d: string) => void
-  selected: FsEntry | null
-  setSelected: (e: FsEntry | null) => void
-  refreshKey: number
-  refresh: () => void
-}
-
-/** ページごとに独立したフォルダ位置・選択状態 */
-function useBrowserState(rootDir: string | null): BrowserState {
-  const [currentDir, setCurrentDir] = useState(rootDir ?? '')
-  const [selected, setSelected] = useState<FsEntry | null>(null)
-  const [refreshKey, setRefreshKey] = useState(0)
-  useEffect(() => {
-    setCurrentDir(rootDir ?? '')
-    setSelected(null)
-  }, [rootDir])
-  const refresh = useCallback(() => setRefreshKey((k) => k + 1), [])
-  return { currentDir, setCurrentDir, selected, setSelected, refreshKey, refresh }
-}
+const PAGES: PageId[] = ['office', 'code', 'commands', 'settings']
 
 function Shell(): React.JSX.Element {
   const toast = useToast()
@@ -64,9 +32,11 @@ function Shell(): React.JSX.Element {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   })
   const [page, setPage] = useState<PageId>(() => {
-    const saved = store.get('page')
-    return saved === 'code' || saved === 'commands' ? saved : 'office'
+    const saved = store.get('page') as PageId | null
+    return saved && PAGES.includes(saved) ? saved : 'office'
   })
+  const [colors, setColors] = useState<ColorOverrides>(() => parseOverrides(store.get('colors')))
+  const [shortcuts, setShortcuts] = useState(() => parseShortcuts(store.get('shortcuts')))
   // コマンドをターミナルへ送るときは、最後に使っていた Office / Code 画面のターミナルを使う
   const [lastBrowser, setLastBrowser] = useState<'office' | 'code'>(() =>
     store.get('page') === 'code' ? 'code' : 'office'
@@ -76,7 +46,19 @@ function Shell(): React.JSX.Element {
     text: string
     nonce: number
   } | null>(null)
-  const [rootDir, setRootDir] = useState<string | null>(() => store.get('rootDir'))
+  const [rootDir, setRootDirState] = useState<string | null>(() => store.get('rootDir'))
+  const setRootDir = (dir: string | null): void => {
+    setRootDirState(dir)
+    if (dir) store.set('rootDir', dir)
+  }
+
+  // 丸ボタンの機能 (送り先の画面ごと)
+  const [action, setAction] = useState<{
+    id: ActionId
+    nonce: number
+    page: BrowserPage
+  } | null>(null)
+  const [radialOpen, setRadialOpen] = useState(false)
 
   // 3 つの欄の表示・幅 (Office / Code ごとに保存)
   const [layouts, setLayouts] = useState<Record<BrowserPage, PaneLayout>>(() => ({
@@ -92,14 +74,23 @@ function Shell(): React.JSX.Element {
     setPage(page)
   }
 
-  const office = useBrowserState(rootDir)
-  const code = useBrowserState(rootDir)
+  const office = useBrowserState('office', rootDir)
+  const code = useBrowserState('code', rootDir)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     store.set('theme', theme)
     window.api.setTheme(theme)
   }, [theme])
+
+  useEffect(() => {
+    applyColors(theme, colors)
+    store.set('colors', JSON.stringify(colors))
+  }, [theme, colors])
+
+  useEffect(() => {
+    store.set('shortcuts', JSON.stringify(shortcuts))
+  }, [shortcuts])
 
   useEffect(() => {
     store.set('page', page)
@@ -115,12 +106,59 @@ function Shell(): React.JSX.Element {
     setPage(lastBrowser)
   }
 
+  /** 機能を開く (Office / Code 以外の画面にいるときは、最後に使った方へ移る) */
+  const runAction = useCallback(
+    (id: ActionId) => {
+      const target: BrowserPage = page === 'office' || page === 'code' ? page : lastBrowser
+      setPage(target)
+      setAction({ id, nonce: Date.now(), page: target })
+    },
+    [page, lastBrowser]
+  )
+
+  // ショートカット: Ctrl+O で丸ボタンを開く・各機能のキー・開いている間は文字キーだけでも選べる
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  useLayoutEffect(() => {
+    keyRef.current = (e: KeyboardEvent): void => {
+      const el = e.target as HTMLElement | null
+      if (el?.closest?.('.xterm, .shortcut-input')) return
+      if (radialOpen && e.key === 'Escape') {
+        setRadialOpen(false)
+        return
+      }
+      const combo = comboOf(e)
+      if (!combo) return
+      if (combo === MENU_SHORTCUT) {
+        e.preventDefault()
+        setRadialOpen((o) => !o)
+        return
+      }
+      const hit =
+        ACTIONS.find((a) => shortcuts[a.id] === combo) ??
+        (radialOpen && !e.ctrlKey && !e.metaKey && !e.altKey
+          ? ACTIONS.find((a) => shortcuts[a.id].split('+').pop() === combo.split('+').pop())
+          : undefined)
+      if (hit) {
+        e.preventDefault()
+        e.stopPropagation()
+        setRadialOpen(false)
+        runAction(hit.id)
+      }
+    }
+  })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => keyRef.current(e)
+    // ファイル一覧のキー操作より先に受け取る
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
   // 前回のフォルダが消えていたらリセット
   useEffect(() => {
     if (rootDir)
       window.api
         .exists(rootDir)
-        .then((ok) => !ok && setRootDir(null))
+        .then((ok) => !ok && setRootDirState(null))
         .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -128,10 +166,7 @@ function Shell(): React.JSX.Element {
   const pickRoot = async (): Promise<void> => {
     try {
       const dir = await window.api.selectFolder()
-      if (dir) {
-        setRootDir(dir)
-        store.set('rootDir', dir)
-      }
+      if (dir) setRootDir(dir)
     } catch (e) {
       toast('error', errorMessage(e))
     }
@@ -153,7 +188,10 @@ function Shell(): React.JSX.Element {
           <OfficePage
             rootDir={rootDir}
             onPickRoot={pickRoot}
+            onChangeRoot={setRootDir}
             state={office}
+            active={page === 'office'}
+            action={action?.page === 'office' ? action : null}
             terminalInject={inject?.page === 'office' ? inject : null}
             layout={layouts.office}
             onLayout={(l) => setLayout('office', l)}
@@ -163,7 +201,10 @@ function Shell(): React.JSX.Element {
           <CodePage
             rootDir={rootDir}
             onPickRoot={pickRoot}
+            onChangeRoot={setRootDir}
             state={code}
+            active={page === 'code'}
+            action={action?.page === 'code' ? action : null}
             terminalInject={inject?.page === 'code' ? inject : null}
             layout={layouts.code}
             onLayout={(l) => setLayout('code', l)}
@@ -172,7 +213,23 @@ function Shell(): React.JSX.Element {
         <div className={`page-slot ${page === 'commands' ? '' : 'hidden'}`}>
           <CommandsPage onSendToTerminal={sendToTerminal} />
         </div>
+        <div className={`page-slot ${page === 'settings' ? '' : 'hidden'}`}>
+          <SettingsPage
+            theme={theme}
+            onTheme={setTheme}
+            colors={colors}
+            onColors={setColors}
+            shortcuts={shortcuts}
+            onShortcuts={setShortcuts}
+          />
+        </div>
       </main>
+      <RadialMenu
+        open={radialOpen}
+        onOpenChange={setRadialOpen}
+        onAction={runAction}
+        shortcuts={shortcuts}
+      />
     </div>
   )
 }

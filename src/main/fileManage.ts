@@ -86,6 +86,54 @@ export async function moveOne(src: string, target: string): Promise<void> {
   }
 }
 
+/** コピー (同じフォルダなら「名前 - コピー」、ほかは同じ名前があれば番号を付ける)。コピー先のパスを返す */
+export async function copyPaths(paths: string[], destDir: string): Promise<string[]> {
+  const st = await fs.stat(destDir).catch(() => null)
+  if (!st?.isDirectory()) throw new Error('貼り付け先のフォルダが見つかりません')
+  const out: string[] = []
+  for (const p of paths) {
+    if (isInsideOrSame(destDir, p) && resolve(destDir) !== resolve(dirname(p)))
+      throw new Error(`「${basename(p)}」を、その中のフォルダにはコピーできません`)
+    let name = basename(p)
+    if (resolve(dirname(p)) === resolve(destDir)) {
+      const ext = (await fs.stat(p)).isDirectory() ? '' : extname(name)
+      name = `${name.slice(0, name.length - ext.length)} - コピー${ext}`
+    }
+    const target = await uniquePath(destDir, name)
+    await fs.cp(p, target, {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+      preserveTimestamps: true
+    })
+    out.push(target)
+  }
+  return out
+}
+
+/** 指定した場所へ 1 つずつ移動する (元に戻す用)。移動後のパスを返す */
+export async function movePairs(pairs: { from: string; to: string }[]): Promise<string[]> {
+  const out: string[] = []
+  for (const { from, to } of pairs) {
+    if (!existsSync(from)) throw new Error(`「${basename(from)}」が見つかりません`)
+    await fs.mkdir(dirname(to), { recursive: true })
+    const target = existsSync(to) ? await uniquePath(dirname(to), basename(to)) : to
+    await moveOne(from, target)
+    out.push(target)
+  }
+  return out
+}
+
+/** 画像の PNG 版を、元のファイルと同じフォルダに保存する (同じ名前があれば番号を付ける) */
+export async function savePngCopy(src: string, png: Uint8Array): Promise<string> {
+  if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50)
+    throw new Error('PNG のデータではありません')
+  const name = basename(src).replace(/\.[^.]+$/, '') + '.png'
+  const target = await uniquePath(dirname(src), name)
+  await fs.writeFile(target, png)
+  return target
+}
+
 /* ---------------- 圧縮ファイル ---------------- */
 
 export const ARCHIVE_EXTS = ['zip', '7z', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz']

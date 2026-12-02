@@ -179,7 +179,8 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
     rootDir && (rootDir === startDir || isInside(startDir, rootDir)) ? rootDir : startDir
 
   const [names, setNames] = useState('')
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  /** 右で選んだもの (フォルダを移っても残る) */
+  const [selected, setSelected] = useState<Map<string, FsEntry>>(new Map())
   const [applying, setApplying] = useState(false)
   const [result, setResult] = useState<OrganizeResult | null>(null)
 
@@ -223,7 +224,7 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
       sib = virtualChildren(p, leftOrig, leftReal ?? [])
     }
     setPlan(p)
-    setSelected(new Set())
+    setSelected(new Map())
     if (errors.length) toast('error', errors.join(' / '))
   }
 
@@ -254,7 +255,7 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
   const reset = (): void => {
     if (!dirty || confirm('作ったフォルダと移動の予定をすべて取り消して、初期状態に戻しますか？')) {
       setPlan(EMPTY_PLAN)
-      setSelected(new Set())
+      setSelected(new Map())
       setLeftDir(leftBase)
     }
   }
@@ -318,7 +319,17 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
     return pdirname(target) !== leftDir // すでに左で開いているフォルダにあるものは除く
   })
   const allChecked = selectable.length > 0 && selectable.every((e) => selected.has(e.path))
-  const chosen = (rightItems ?? []).filter((e) => selected.has(e.path))
+  // フォルダとその中身を両方選んでいたら、フォルダだけ動かす (中身は一緒に移る)
+  const chosen = [...selected.values()].filter(
+    (e) => ![...selected.keys()].some((p) => p !== e.path && isInside(e.path, p))
+  )
+  const elsewhere = [...selected.keys()].filter((p) => pdirname(p) !== rightDir).length
+  const toggle = (e: FsEntry, on: boolean): void => {
+    const next = new Map(selected)
+    if (on) next.set(e.path, e)
+    else next.delete(e.path)
+    setSelected(next)
+  }
 
   return (
     <div className="modal-backdrop" onMouseDown={close}>
@@ -428,22 +439,35 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
                 <ArrowLeft size={14} /> 選んだ {chosen.length} 件を移動
               </button>
             </div>
-            <Breadcrumb
-              base={rightBase}
-              dir={rightDir}
-              onGo={(d) => (setRightDir(d), setSelected(new Set()))}
-            />
+            <Breadcrumb base={rightBase} dir={rightDir} onGo={setRightDir} />
             <label className="check compact org-all">
               <input
                 type="checkbox"
                 checked={allChecked}
                 disabled={selectable.length === 0}
-                onChange={(e) =>
-                  setSelected(e.target.checked ? new Set(selectable.map((x) => x.path)) : new Set())
-                }
+                onChange={(ev) => {
+                  const next = new Map(selected)
+                  for (const x of selectable)
+                    if (ev.target.checked) next.set(x.path, x)
+                    else next.delete(x.path)
+                  setSelected(next)
+                }}
               />
-              すべて選ぶ
+              このフォルダをすべて選ぶ
             </label>
+            {selected.size > 0 && (
+              <div className="org-selection">
+                <span>
+                  {selected.size} 件を選択中
+                  {elsewhere > 0 && (
+                    <span className="muted">（ほかのフォルダで {elsewhere} 件）</span>
+                  )}
+                </span>
+                <button className="btn small" onClick={() => setSelected(new Map())}>
+                  選択を解除
+                </button>
+              </div>
+            )}
             <div className="org-list">
               {!rightItems && (
                 <div className="state small">
@@ -484,21 +508,13 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
                       type="checkbox"
                       checked={selected.has(e.path)}
                       disabled={here}
-                      onChange={(ev) => {
-                        const next = new Set(selected)
-                        if (ev.target.checked) next.add(e.path)
-                        else next.delete(e.path)
-                        setSelected(next)
-                      }}
+                      onChange={(ev) => toggle(e, ev.target.checked)}
                     />
                     <span className="org-icon">
                       {e.isDir ? <Folder size={16} /> : <FileIcon name={e.name} size={16} />}
                     </span>
                     {e.isDir ? (
-                      <button
-                        className="org-name link"
-                        onClick={() => (setRightDir(e.path), setSelected(new Set()))}
-                      >
+                      <button className="org-name link" onClick={() => setRightDir(e.path)}>
                         {e.name}
                       </button>
                     ) : (

@@ -20,11 +20,14 @@ function toMarkdown(code: string, lang: string): string {
 export function CodePreview({
   path,
   ext,
-  size
+  size,
+  lang: langOverride
 }: {
   path: string
   ext: string
   size: number
+  /** 言語 (拡張子から決まらないファイル用) */
+  lang?: string
 }): React.JSX.Element {
   const [text, setText] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -45,7 +48,7 @@ export function CodePreview({
     }
   }, [path])
 
-  const lang = languageOf(ext)
+  const lang = langOverride ?? languageOf(ext)
   const markdown = useMemo(() => {
     if (text === null) return ''
     if (isMarkdown && rendered) return text

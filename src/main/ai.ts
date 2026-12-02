@@ -1,0 +1,602 @@
+/**
+ * ローカル AI。文章の取り出し・Embedding の索引・検索・要約・整理の提案を行う。
+ * 送り先は既定でこのパソコン (localhost) だけ。ほかのサーバーは設定で明示的に許可したときだけ使う。
+ * 索引はこのパソコンの userData/ai-index に保存する。
+ */
+import { app } from 'electron'
+import { createHash } from 'crypto'
+import { existsSync, promises as fs } from 'fs'
+import { basename, extname, join } from 'path'
+import mammoth from 'mammoth'
+import JSZip from 'jszip'
+import { scanDir, listDir } from './fileOps'
+import {
+  DEFAULT_AI_SETTINGS,
+  type AiIndexStatus,
+  type AiOrganizeGroup,
+  type AiProgress,
+  type AiSearchHit,
+  type AiSettings
+} from '../shared/ai'
+
+type Send = (p: AiProgress) => void
+
+/* ---------------- 設定 ---------------- */
+
+const settingsPath = (): string => join(app.getPath('userData'), 'ai-settings.json')
+
+export async function loadAiSettings(): Promise<AiSettings> {
+  try {
+    const v = JSON.parse(await fs.readFile(settingsPath(), 'utf8')) as Partial<AiSettings>
+    return { ...DEFAULT_AI_SETTINGS, ...v }
+  } catch {
+    return { ...DEFAULT_AI_SETTINGS }
+  }
+}
+
+export async function saveAiSettings(s: AiSettings): Promise<AiSettings> {
+  const clean: AiSettings = { ...DEFAULT_AI_SETTINGS, ...s, endpoint: s.endpoint.trim() }
+  await fs.writeFile(settingsPath(), JSON.stringify(clean, null, 2), 'utf8')
+  return clean
+}
+
+function isLocalHost(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.replace(/^\[|\]$/g, '')
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.localhost')
+  } catch {
+    return false
+  }
+}
+
+async function settings(): Promise<AiSettings> {
+  const s = await loadAiSettings()
+  if (!/^https?:\/\//.test(s.endpoint)) throw new Error('AI の接続先 (URL) を設定してください')
+  if (!isLocalHost(s.endpoint) && !s.allowRemote)
+    throw new Error(
+      'AI の接続先がこのパソコンではありません。ファイルの内容が外に送られるのを防ぐため止めました（設定で許可できます）'
+    )
+  return s
+}
+
+/** OpenAI 互換の URL (末尾の /v1 の有無をそろえる) */
+function openaiUrl(s: AiSettings, path: string): string {
+  const base = s.endpoint.replace(/\/+$/, '')
+  return (/\/v1$/.test(base) ? base : `${base}/v1`) + path
+}
+
+function headers(s: AiSettings): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    ...(s.apiKey ? { Authorization: `Bearer ${s.apiKey}` } : {})
+  }
+}
+
+async function post<T>(
+  url: string,
+  s: AiSettings,
+  body: unknown,
+  signal?: AbortSignal
+): Promise<T> {
+  let r: Response
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: headers(s),
+      body: JSON.stringify(body),
+      signal
+    })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+    throw new Error(`AI サーバーに接続できません (${s.endpoint})。起動しているか確認してください`, {
+      cause: e
+    })
+  }
+  if (!r.ok) {
+    const t = await r.text().catch(() => '')
+    throw new Error(`AI サーバーのエラー (${r.status}): ${t.slice(0, 300)}`)
+  }
+  return (await r.json()) as T
+}
+
+/** 使えるモデルの一覧 (接続の確認も兼ねる) */
+export async function listAiModels(s: AiSettings): Promise<string[]> {
+  if (!isLocalHost(s.endpoint) && !s.allowRemote)
+    throw new Error(
+      'このパソコン以外の接続先です。使う場合は「外部への送信を許可」をオンにしてください'
+    )
+  const url =
+    s.provider === 'ollama' ? `${s.endpoint.replace(/\/+$/, '')}/api/tags` : openaiUrl(s, '/models')
+  let r: Response
+  try {
+    r = await fetch(url, { headers: headers(s) })
+  } catch (e) {
+    throw new Error(`接続できません (${s.endpoint})`, { cause: e })
+  }
+  if (!r.ok) throw new Error(`接続できましたが、エラーが返りました (${r.status})`)
+  const v = (await r.json()) as { models?: { name: string }[]; data?: { id: string }[] }
+  return (v.models?.map((m) => m.name) ?? v.data?.map((m) => m.id) ?? []).sort()
+}
+
+/* ---------------- Embedding ---------------- */
+
+function prefix(model: string, kind: 'query' | 'doc'): string {
+  const m = model.toLowerCase()
+  if (m.includes('nomic')) return kind === 'query' ? 'search_query: ' : 'search_document: '
+  if (m.includes('e5')) return kind === 'query' ? 'query: ' : 'passage: '
+  return ''
+}
+
+async function embed(
+  s: AiSettings,
+  texts: string[],
+  kind: 'query' | 'doc',
+  signal?: AbortSignal
+): Promise<number[][]> {
+  const input = texts.map((t) => prefix(s.embedModel, kind) + t)
+  if (s.provider === 'ollama') {
+    const v = await post<{ embeddings: number[][] }>(
+      `${s.endpoint.replace(/\/+$/, '')}/api/embed`,
+      s,
+      { model: s.embedModel, input },
+      signal
+    )
+    return v.embeddings
+  }
+  const v = await post<{ data: { embedding: number[]; index: number }[] }>(
+    openaiUrl(s, '/embeddings'),
+    s,
+    { model: s.embedModel, input },
+    signal
+  )
+  return v.data.sort((a, b) => a.index - b.index).map((d) => d.embedding)
+}
+
+function normalize(v: number[]): Float32Array {
+  const f = Float32Array.from(v)
+  let n = 0
+  for (const x of f) n += x * x
+  n = Math.sqrt(n) || 1
+  for (let i = 0; i < f.length; i++) f[i] /= n
+  return f
+}
+
+const toB64 = (f: Float32Array): string =>
+  Buffer.from(f.buffer, f.byteOffset, f.byteLength).toString('base64')
+function fromB64(s: string): Float32Array {
+  const b = Buffer.from(s, 'base64')
+  return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+}
+
+/* ---------------- 文章の取り出し ---------------- */
+
+const TEXT_EXTS = new Set(
+  (
+    'txt md markdown csv tsv log json jsonc yaml yml toml ini cfg conf xml html htm css scss ' +
+    'js mjs cjs ts tsx jsx py c cc cpp h hpp cs java kt go rs rb php sh bash ps1 bat sql r ' +
+    'tex bib rst org vue svelte lua swift dart m'
+  ).split(' ')
+)
+const DOC_EXTS = new Set(['docx', 'xlsx', 'pptx', 'pdf', 'ipynb'])
+
+export function isIndexable(name: string): boolean {
+  const ext = extname(name).slice(1).toLowerCase()
+  return TEXT_EXTS.has(ext) || DOC_EXTS.has(ext)
+}
+
+function decode(buf: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, '')
+  } catch {
+    return new TextDecoder('shift_jis').decode(buf)
+  }
+}
+
+function stripXml(xml: string): string {
+  return xml
+    .replace(/<\/a:p>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+}
+
+type PdfLib = {
+  getDocument: (o: unknown) => {
+    promise: Promise<{
+      numPages: number
+      getPage: (
+        n: number
+      ) => Promise<{ getTextContent: () => Promise<{ items: { str?: string }[] }> }>
+      destroy: () => Promise<void>
+    }>
+  }
+}
+let pdfLib: PdfLib | null = null
+
+/** ファイルの文章を取り出す (max 文字まで) */
+export async function extractText(p: string, max = 60000): Promise<string> {
+  const ext = extname(p).slice(1).toLowerCase()
+  const st = await fs.stat(p)
+  if (ext === 'docx') {
+    const r = await mammoth.extractRawText({ path: p })
+    return r.value.slice(0, max)
+  }
+  if (ext === 'pptx' || ext === 'xlsx') {
+    if (st.size > 50 * 1024 * 1024) return ''
+    const zip = await JSZip.loadAsync(await fs.readFile(p))
+    const parts: string[] = []
+    if (ext === 'pptx') {
+      const slides = Object.keys(zip.files)
+        .filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+        .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]))
+      for (const n of slides) parts.push(stripXml(await zip.file(n)!.async('string')))
+    } else {
+      const shared = zip.file('xl/sharedStrings.xml')
+      if (shared)
+        parts.push(
+          [...(await shared.async('string')).matchAll(/<t[^>]*>([^<]*)<\/t>/g)]
+            .map((m) => m[1])
+            .join('\n')
+        )
+    }
+    return parts.join('\n').slice(0, max)
+  }
+  if (ext === 'pdf') {
+    if (st.size > 80 * 1024 * 1024) return ''
+    if (!pdfLib) pdfLib = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfLib
+    const doc = await pdfLib.getDocument({
+      data: new Uint8Array(await fs.readFile(p)),
+      isEvalSupported: false,
+      disableFontFace: true,
+      useSystemFonts: false,
+      verbosity: 0
+    }).promise
+    let out = ''
+    try {
+      for (let i = 1; i <= doc.numPages && out.length < max; i++) {
+        const page = await doc.getPage(i)
+        const tc = await page.getTextContent()
+        out += tc.items.map((it) => it.str ?? '').join(' ') + '\n'
+      }
+    } finally {
+      await doc.destroy().catch(() => {})
+    }
+    return out.slice(0, max)
+  }
+  if (st.size > 8 * 1024 * 1024) return ''
+  const buf = await fs.readFile(p)
+  if (buf.subarray(0, 8000).includes(0)) return ''
+  const text = decode(buf)
+  if (ext === 'ipynb') {
+    try {
+      const nb = JSON.parse(text) as { cells?: { source?: string[] | string }[] }
+      return (nb.cells ?? [])
+        .map((c) => (Array.isArray(c.source) ? c.source.join('') : (c.source ?? '')))
+        .join('\n\n')
+        .slice(0, max)
+    } catch {
+      return text.slice(0, max)
+    }
+  }
+  return text.slice(0, max)
+}
+
+function chunk(text: string, size = 800, overlap = 120, maxChunks = 60): string[] {
+  const t = text
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (!t) return []
+  const out: string[] = []
+  for (let i = 0; i < t.length && out.length < maxChunks; i += size - overlap)
+    out.push(t.slice(i, i + size))
+  return out
+}
+
+/* ---------------- 索引 ---------------- */
+
+interface IndexFile {
+  mtime: number
+  size: number
+  chunks: { text: string; vec: string }[]
+}
+interface Index {
+  version: 1
+  root: string
+  model: string
+  updatedAt: number | null
+  files: Record<string, IndexFile>
+}
+
+const cache = new Map<string, Index>()
+const indexDir = (): string => join(app.getPath('userData'), 'ai-index')
+const indexPath = (root: string): string =>
+  join(indexDir(), createHash('sha1').update(root.toLowerCase()).digest('hex') + '.json')
+
+async function loadIndex(root: string, model: string): Promise<Index> {
+  const c = cache.get(root)
+  if (c && c.model === model) return c
+  let idx: Index = { version: 1, root, model, updatedAt: null, files: {} }
+  try {
+    const v = JSON.parse(await fs.readFile(indexPath(root), 'utf8')) as Index
+    if (v.version === 1 && v.model === model) idx = v
+  } catch {
+    /* まだない */
+  }
+  cache.set(root, idx)
+  return idx
+}
+
+async function saveIndex(idx: Index): Promise<void> {
+  await fs.mkdir(indexDir(), { recursive: true })
+  await fs.writeFile(indexPath(idx.root), JSON.stringify(idx), 'utf8')
+}
+
+export async function indexStatus(root: string): Promise<AiIndexStatus> {
+  const s = await loadAiSettings()
+  const idx = await loadIndex(root, s.embedModel)
+  const files = Object.values(idx.files)
+  return {
+    root,
+    files: files.length,
+    chunks: files.reduce((n, f) => n + f.chunks.length, 0),
+    model: s.embedModel,
+    updatedAt: idx.updatedAt
+  }
+}
+
+const jobs = new Map<string, AbortController>()
+export function cancelAiJob(job: string): void {
+  jobs.get(job)?.abort()
+}
+
+/** root 以下の文章を Embedding にして保存する (変わっていないファイルは飛ばす) */
+export async function buildIndex(root: string, job: string, send: Send): Promise<AiIndexStatus> {
+  const s = await settings()
+  const ac = new AbortController()
+  jobs.set(job, ac)
+  try {
+    const idx = await loadIndex(root, s.embedModel)
+    const { entries } = await scanDir(root, 20000, 12)
+    const targets = entries.filter((e) => isIndexable(e.name))
+    const alive = new Set(targets.map((t) => t.path))
+    for (const p of Object.keys(idx.files)) if (!alive.has(p)) delete idx.files[p]
+    const todo = targets.filter((t) => {
+      const f = idx.files[t.path]
+      return !f || f.mtime !== t.mtime || f.size !== t.size
+    })
+    let done = 0
+    let sinceSave = 0
+    for (const t of todo) {
+      if (ac.signal.aborted) break
+      send({ job, done, total: todo.length, current: t.name })
+      let text = ''
+      try {
+        text = await extractText(t.path)
+      } catch {
+        /* 読めないファイルは空として記録 */
+      }
+      const parts = chunk(text).map((c) => `ファイル名: ${t.name}\n${c}`)
+      if (parts.length === 0) parts.push(`ファイル名: ${t.name}`)
+      const chunks: IndexFile['chunks'] = []
+      for (let i = 0; i < parts.length; i += 16) {
+        const batch = parts.slice(i, i + 16)
+        const vecs = await embed(s, batch, 'doc', ac.signal)
+        batch.forEach((txt, k) => chunks.push({ text: txt, vec: toB64(normalize(vecs[k])) }))
+      }
+      idx.files[t.path] = { mtime: t.mtime, size: t.size, chunks }
+      done++
+      if (++sinceSave >= 25) {
+        sinceSave = 0
+        idx.updatedAt = Date.now()
+        await saveIndex(idx)
+      }
+    }
+    send({ job, done, total: todo.length })
+    idx.updatedAt = Date.now()
+    await saveIndex(idx)
+    return indexStatus(root)
+  } finally {
+    jobs.delete(job)
+  }
+}
+
+/** 言葉に関係するファイルを探す (意味の近さ + ファイル名の一致) */
+export async function aiSearch(root: string, query: string, limit = 20): Promise<AiSearchHit[]> {
+  const s = await settings()
+  const idx = await loadIndex(root, s.embedModel)
+  if (Object.keys(idx.files).length === 0) throw new Error('先に「索引を作成」を実行してください')
+  const q = normalize((await embed(s, [query], 'query'))[0])
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const hits: AiSearchHit[] = []
+  for (const [path, f] of Object.entries(idx.files)) {
+    let best = -1
+    let snippet = ''
+    for (const c of f.chunks) {
+      const v = fromB64(c.vec)
+      if (v.length !== q.length) continue
+      let dot = 0
+      for (let i = 0; i < v.length; i++) dot += v[i] * q[i]
+      if (dot > best) {
+        best = dot
+        snippet = c.text
+      }
+    }
+    const name = basename(path)
+    const lower = name.toLowerCase()
+    const bonus = words.some((w) => lower.includes(w)) ? 0.08 : 0
+    const textHit = words.some((w) => snippet.toLowerCase().includes(w)) ? 0.04 : 0
+    if (best > -1)
+      hits.push({
+        path,
+        name,
+        score: best + bonus + textHit,
+        snippet: snippet.replace(/^ファイル名: .*\n/, '').slice(0, 220)
+      })
+  }
+  return hits
+    .filter((h) => existsSync(h.path))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+}
+
+/* ---------------- 文章の生成 (要約・整理) ---------------- */
+
+interface Msg {
+  role: 'system' | 'user'
+  content: string
+}
+
+async function chat(
+  s: AiSettings,
+  messages: Msg[],
+  opts: { json?: boolean; onToken?: (t: string) => void; signal?: AbortSignal }
+): Promise<string> {
+  const isOllama = s.provider === 'ollama'
+  const url = isOllama
+    ? `${s.endpoint.replace(/\/+$/, '')}/api/chat`
+    : openaiUrl(s, '/chat/completions')
+  const body = isOllama
+    ? {
+        model: s.chatModel,
+        messages,
+        stream: true,
+        ...(opts.json ? { format: 'json' } : {}),
+        options: { num_ctx: 8192, temperature: 0.2 }
+      }
+    : { model: s.chatModel, messages, stream: true, temperature: 0.2 }
+  let r: Response
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: headers(s),
+      body: JSON.stringify(body),
+      signal: opts.signal
+    })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+    throw new Error(`AI サーバーに接続できません (${s.endpoint})`, { cause: e })
+  }
+  if (!r.ok || !r.body)
+    throw new Error(`AI サーバーのエラー (${r.status}): ${(await r.text()).slice(0, 300)}`)
+  const reader = r.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  let out = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    const lines = buf.split('\n')
+    buf = lines.pop() ?? ''
+    for (const raw of lines) {
+      const line = raw.trim()
+      if (!line) continue
+      let piece = ''
+      try {
+        if (isOllama)
+          piece = (JSON.parse(line) as { message?: { content?: string } }).message?.content ?? ''
+        else if (line.startsWith('data:')) {
+          const d = line.slice(5).trim()
+          if (d === '[DONE]') continue
+          piece =
+            (JSON.parse(d) as { choices?: { delta?: { content?: string } }[] }).choices?.[0]?.delta
+              ?.content ?? ''
+        }
+      } catch {
+        continue
+      }
+      if (piece) {
+        out += piece
+        opts.onToken?.(piece)
+      }
+    }
+  }
+  return out
+}
+
+/** ファイルを要約する (途中経過を token で送る) */
+export async function aiSummarize(paths: string[], job: string, send: Send): Promise<string> {
+  const s = await settings()
+  const ac = new AbortController()
+  jobs.set(job, ac)
+  try {
+    const per = Math.floor(14000 / Math.max(1, paths.length))
+    const docs: string[] = []
+    for (const p of paths) {
+      const t = (await extractText(p, per).catch(() => '')).trim()
+      docs.push(`### ${basename(p)}\n${t || '(文章を取り出せませんでした)'}`)
+    }
+    return await chat(
+      s,
+      [
+        {
+          role: 'system',
+          content:
+            'あなたは資料の要約を手伝うアシスタントです。日本語で、まず 1〜2 文の概要、続けて重要な点を箇条書き (最大 8 個) で答えてください。資料にないことは書かないでください。'
+        },
+        { role: 'user', content: `次の資料を要約してください。\n\n${docs.join('\n\n')}` }
+      ],
+      { signal: ac.signal, onToken: (token) => send({ job, done: 0, total: 1, token }) }
+    )
+  } finally {
+    jobs.delete(job)
+  }
+}
+
+/** フォルダ内のファイルの分け方を提案する */
+export async function aiOrganize(dir: string, job: string, send: Send): Promise<AiOrganizeGroup[]> {
+  const s = await settings()
+  const ac = new AbortController()
+  jobs.set(job, ac)
+  try {
+    const files = (await listDir(dir)).filter((e) => !e.isDir).slice(0, 120)
+    if (files.length < 2) throw new Error('整理するファイルが少なすぎます')
+    const lines: string[] = []
+    let i = 0
+    for (const f of files) {
+      send({ job, done: i++, total: files.length, current: f.name })
+      let hint = ''
+      if (isIndexable(f.name) && f.size < 30 * 1024 * 1024)
+        hint = (await extractText(f.path, 240).catch(() => '')).replace(/\s+/g, ' ').trim()
+      lines.push(`- ${f.name}${hint ? ` : ${hint}` : ''}`)
+    }
+    const answer = await chat(
+      s,
+      [
+        {
+          role: 'system',
+          content:
+            'あなたはファイル整理のアシスタントです。ファイル名と内容の冒頭から、内容の近いものをフォルダにまとめる案を作ります。' +
+            '必ず次の JSON だけを返してください: {"folders":[{"name":"フォルダ名","reason":"短い理由","files":["ファイル名", ...]}]}。' +
+            'フォルダ名は短い日本語。どこにも入れないファイルは書かなくてよいです。ファイル名は与えられたものをそのまま使ってください。'
+        },
+        { role: 'user', content: `フォルダ「${basename(dir)}」のファイル:\n${lines.join('\n')}` }
+      ],
+      { json: true, signal: ac.signal }
+    )
+    const m = /\{[\s\S]*\}/.exec(answer)
+    if (!m)
+      throw new Error('AI の答えを読み取れませんでした。もう一度試すか、モデルを変えてください')
+    const v = JSON.parse(m[0]) as {
+      folders?: { name?: string; reason?: string; files?: string[] }[]
+    }
+    const names = new Set(files.map((f) => f.name))
+    const used = new Set<string>()
+    const groups: AiOrganizeGroup[] = []
+    for (const g of v.folders ?? []) {
+      const folder = String(g.name ?? '')
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .trim()
+      if (!folder) continue
+      const list = (g.files ?? []).filter((f) => names.has(f) && !used.has(f))
+      list.forEach((f) => used.add(f))
+      if (list.length) groups.push({ folder, reason: String(g.reason ?? ''), files: list })
+    }
+    return groups
+  } finally {
+    jobs.delete(job)
+  }
+}

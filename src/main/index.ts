@@ -1,4 +1,5 @@
-import { app, shell, BrowserWindow, nativeTheme, ipcMain } from 'electron'
+import { app, shell, BrowserWindow, nativeTheme, ipcMain, protocol, net, Menu } from 'electron'
+import { pathToFileURL } from 'url'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -6,6 +7,11 @@ import { registerIpc } from './ipc'
 import { killAll } from './terminal'
 import { shutdownPdfWorkers } from './pdfConvert'
 import { fixPath } from './shellEnv'
+
+// 音声・動画を途中から再生できるよう、ファイルを読む専用の URL (filehub-media://local/<パス>)
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'filehub-media', privileges: { secure: true, stream: true, supportFetchAPI: true } }
+])
 
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
@@ -54,6 +60,19 @@ app.whenReady().then(async () => {
   ipcMain.on('theme:set', (_e, mode: 'light' | 'dark') => {
     nativeTheme.themeSource = mode
   })
+
+  protocol.handle('filehub-media', (req) => {
+    const p = decodeURIComponent(new URL(req.url).pathname.replace(/^\//, ''))
+    return net.fetch(pathToFileURL(p).href, { headers: req.headers })
+  })
+
+  // 既定のメニューの Ctrl+W (ウィンドウを閉じる) などがアプリのショートカットとぶつかるため、
+  // macOS では編集メニューだけ、ほかの OS ではメニューなしにする
+  Menu.setApplicationMenu(
+    process.platform === 'darwin'
+      ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+      : null
+  )
 
   // macOS で Finder から起動しても git / uv / node などが見つかるよう PATH を整える
   await fixPath().catch(() => {})

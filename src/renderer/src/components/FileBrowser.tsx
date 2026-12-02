@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Search,
   FolderOpen,
   RefreshCw,
   ChevronRight,
+  ChevronLeft,
   ArrowUp,
   Folder,
   File,
@@ -13,14 +14,16 @@ import {
   FileImage,
   FileCode2,
   FileType2,
+  FileKey2,
+  FileAudio,
+  FileVideo,
   Layers,
   Eye,
   SquareTerminal,
   X,
+  Plus,
   PanelLeftClose,
   FolderPlus,
-  LayoutPanelLeft,
-  GitBranch,
   FileArchive,
   MoreHorizontal,
   Pencil,
@@ -30,43 +33,52 @@ import {
   ExternalLink,
   FolderSearch,
   Copy,
-  Package
+  Scissors,
+  ClipboardPaste,
+  CopyPlus,
+  Undo2,
+  Package,
+  Link2
 } from 'lucide-react'
 import type { FsEntry } from '../../../shared/types'
 import { type Category, ARCHIVE_EXTS, categoryOf } from '../lib/fileTypes'
 import { formatDate, formatSize, basename, parentDir, sepOf, errorMessage } from '../lib/format'
 import { FolderTree } from './FolderTree'
 import { TerminalPanel, type TerminalHandle } from './TerminalPanel'
-import { hidePane, visiblePanes, type PaneId, type PaneLayout } from '../lib/layout'
+import { hidePane, restorePane, visiblePanes, type PaneId, type PaneLayout } from '../lib/layout'
 import { GitPanel } from './GitPanel'
 import { ContextMenu, type MenuEntry } from './ContextMenu'
 import { MoveDialog } from './MoveDialog'
 import { OrganizeModal } from './OrganizeModal'
 import { useToast } from '../lib/toast'
-import { DELETE_KEY, REVEAL_LABEL, TRASH_NAME, isMac } from '../lib/platform'
+import { DELETE_KEY, MOD_KEY, REVEAL_LABEL, TRASH_NAME, isMac } from '../lib/platform'
+import type { BrowserState } from '../lib/browserState'
+import { readPasteSource, setFileClip, useCutPaths } from '../lib/fileClipboard'
+import { popUndo, pushUndo } from '../lib/undo'
+import type { ActionId } from '../lib/shortcuts'
 
 type SortKey = 'name' | 'mtime' | 'size'
 
 interface Props {
   title: string
-  subtitle: string
   rootDir: string | null
   onPickRoot: () => void
+  /** ルートの外のフォルダをアドレスバーで開いたとき */
+  onChangeRoot: (dir: string) => void
   categories: Category[]
-  /** 現在のフォルダ・選択ファイルを親に通知 */
-  currentDir: string
-  onCurrentDir: (dir: string) => void
-  selected: FsEntry | null
-  onSelect: (e: FsEntry | null) => void
-  refreshKey: number
-  onRefresh: () => void
-  headerActions?: ReactNode
+  state: BrowserState
+  /** この画面が表示中か (キー操作を受け付ける) */
+  active: boolean
   renderPreview: (e: FsEntry) => ReactNode
   emptyIcon: ReactNode
   /** 絞り込み後に表示されているファイル一覧を親に通知 (一括処理用) */
   onVisibleFilesChange?: (files: FsEntry[]) => void
+  /** 選択中のファイル・フォルダを親に通知 */
+  onSelectionChange?: (entries: FsEntry[]) => void
   /** コマンド画面から送られた、ターミナルに入力する文字列 */
   terminalInject?: { text: string; nonce: number } | null
+  /** 丸ボタン・ショートカットから送られた機能 (git / organize はここで開く) */
+  action?: { id: ActionId; nonce: number } | null
   /** 3 つの欄の表示・幅 */
   layout: PaneLayout
   onLayout: (l: PaneLayout) => void
@@ -77,11 +89,14 @@ interface Props {
 
 type Panel = 'preview' | 'terminal' | 'git' | 'extra'
 /** 欄どうしの間の「つまみ」の幅 (px) */
-const SPLIT = 16
+const SPLIT = 12
 /** これより細くすると、離したときに欄をしまう (px) */
 const CLOSE_AT = 120
 /** ドラッグ中の最小幅 (px) */
 const FLOOR = 44
+
+/** File Hub からドラッグを始めたファイル (アプリ内に落としたら移動として扱う) */
+let draggingOut: string[] | null = null
 
 /** 欄をしまうボタン */
 function CollapseButton({
@@ -93,7 +108,7 @@ function CollapseButton({
 }): React.JSX.Element {
   return (
     <button
-      className="btn-icon small max-btn"
+      className="btn-icon small ghost max-btn"
       onClick={onClick}
       disabled={disabled}
       title={
@@ -107,30 +122,54 @@ function CollapseButton({
   )
 }
 
-export function fileIcon(cat?: Category): ReactNode {
+export function fileIcon(cat?: Category, size = 16): ReactNode {
   switch (cat?.id) {
     case 'pdf':
-      return <FileType2 size={18} />
+      return <FileType2 size={size} />
     case 'word':
     case 'text':
-      return <FileText size={18} />
+      return <FileText size={size} />
     case 'excel':
-      return <FileSpreadsheet size={18} />
+      return <FileSpreadsheet size={size} />
     case 'ppt':
-      return <Presentation size={18} />
+      return <Presentation size={size} />
     case 'image':
-      return <FileImage size={18} />
+      return <FileImage size={size} />
     case 'archive':
-      return <FileArchive size={18} />
+      return <FileArchive size={size} />
+    case 'keys':
+      return <FileKey2 size={size} />
+    case 'audio':
+      return <FileAudio size={size} />
+    case 'video':
+      return <FileVideo size={size} />
+    case 'other':
     case undefined:
-      return <File size={18} />
+      return <File size={size} />
     default:
-      return <FileCode2 size={18} />
+      return <FileCode2 size={size} />
   }
 }
 
+const isEditable = (t: EventTarget | null): boolean => {
+  const el = t as HTMLElement | null
+  if (!el) return false
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable ||
+    !!el.closest('.xterm, .modal, .context-menu, .radial')
+  )
+}
+
+const samePath = (a: string, b: string): boolean =>
+  a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
+
 export function FileBrowser(p: Props): React.JSX.Element {
   const toast = useToast()
+  const st = p.state
+  const watchId = useId()
   const [entries, setEntries] = useState<FsEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [truncated, setTruncated] = useState(false)
@@ -144,6 +183,8 @@ export function FileBrowser(p: Props): React.JSX.Element {
   const [termMounted, setTermMounted] = useState(false)
   const [gitMounted, setGitMounted] = useState(false)
   const browserRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   /** ドラッグ中の幅 (離すまでは保存しない) と、しまう予定の欄 */
   const [live, setLive] = useState<{
     sizes: Record<PaneId, number>
@@ -152,6 +193,12 @@ export function FileBrowser(p: Props): React.JSX.Element {
   const [newFolder, setNewFolder] = useState<string | null>(null)
   const [organizing, setOrganizing] = useState(false)
   const termHandle = useRef<TerminalHandle | null>(null)
+  const cutPaths = useCutPaths()
+
+  /* ---------- 選択 (複数選択) ---------- */
+  const [sel, setSel] = useState<string[]>([])
+  const [anchor, setAnchor] = useState<string | null>(null)
+  const selSet = useMemo(() => new Set(sel), [sel])
 
   /** ターミナルを (まだなら裏で) 起動し、使えるようになるまで待つ */
   const ensureTerminal = async (): Promise<TerminalHandle> => {
@@ -256,260 +303,41 @@ export function FileBrowser(p: Props): React.JSX.Element {
     setTermMounted(true)
   }, [terminalInject])
 
-  const openGit = (): void => {
-    if (panel !== 'git') setBackPanel(panel)
-    setPanel('git')
-    setGitMounted(true)
-  }
-
-  const createFolder = async (): Promise<void> => {
-    const name = newFolder?.trim()
-    if (!name) return setNewFolder(null)
-    try {
-      const path = await window.api.createFolder(p.currentDir, name)
-      setNewFolder(null)
-      toast('success', `フォルダ「${name}」を作成しました`)
-      p.onRefresh()
-      p.onCurrentDir(path)
-    } catch (e) {
-      toast('error', errorMessage(e))
-    }
-  }
-
-  /* ---------- ファイル操作 (右クリックメニュー・F2・Delete・ドラッグで移動) ---------- */
-
-  const [menu, setMenu] = useState<{ x: number; y: number; entry: FsEntry } | null>(null)
-  const [renaming, setRenaming] = useState<string | null>(null)
-  const [renameText, setRenameText] = useState('')
-  const [moving, setMoving] = useState<FsEntry[] | null>(null)
-  const [dropTarget, setDropTarget] = useState<string | null>(null)
-  const [busyOp, setBusyOp] = useState<string | null>(null)
-
-  /** 操作したものが選択中なら、選択を付け替える (null なら選択を外す) */
-  const followSelection = (oldPath: string, newPath: string | null): void => {
-    const sel = p.selected
-    if (!sel) return
-    if (sel.path === oldPath)
-      p.onSelect(newPath ? { ...sel, path: newPath, name: basename(newPath) } : null)
-  }
-
-  const startRename = (e: FsEntry): void => {
-    setRenaming(e.path)
-    setRenameText(e.name)
-  }
-  const commitRename = async (e: FsEntry): Promise<void> => {
-    const name = renameText.trim()
-    setRenaming(null)
-    if (!name || name === e.name) return
-    try {
-      const np = await window.api.rename(e.path, name)
-      toast('success', `「${name}」に名前を変更しました`)
-      followSelection(e.path, np)
-      p.onRefresh()
-    } catch (err) {
-      toast('error', `名前を変更できませんでした: ${errorMessage(err)}`)
-    }
-  }
-
-  const trash = async (e: FsEntry): Promise<void> => {
-    const what = e.isDir ? 'フォルダ' : 'ファイル'
-    if (
-      !confirm(
-        `${what}「${e.name}」を${TRASH_NAME}に移動しますか？\n（${TRASH_NAME}から元に戻せます）`
-      )
-    )
-      return
-    try {
-      await window.api.trash([e.path])
-      toast('success', `「${e.name}」を${TRASH_NAME}に移動しました`)
-      followSelection(e.path, null)
-      p.onRefresh()
-    } catch (err) {
-      toast('error', `削除できませんでした: ${errorMessage(err)}`)
-    }
-  }
-
-  const moveTo = async (items: FsEntry[], dest: string): Promise<void> => {
-    try {
-      const moved = await window.api.move(
-        items.map((i) => i.path),
-        dest
-      )
-      items.forEach((i, k) => followSelection(i.path, moved[k]))
-      toast(
-        'success',
-        `${items.length === 1 ? `「${items[0].name}」` : `${items.length} 件`}を「${basename(dest) || dest}」に移動しました`
-      )
-      p.onRefresh()
-    } catch (err) {
-      toast('error', `移動できませんでした: ${errorMessage(err)}`)
-    }
-  }
-
-  const runOp = async (
-    label: string,
-    fn: () => Promise<string>,
-    done: (r: string) => string
-  ): Promise<void> => {
-    setBusyOp(label)
-    try {
-      const r = await fn()
-      toast('success', done(r))
-      p.onRefresh()
-    } catch (err) {
-      toast('error', `${label}できませんでした: ${errorMessage(err)}`)
-    } finally {
-      setBusyOp(null)
-    }
-  }
-  const extract = (e: FsEntry): Promise<void> =>
-    runOp(
-      '展開',
-      () => window.api.extract(e.path),
-      (d) => `「${basename(d)}」に展開しました`
-    )
-  const compress = (e: FsEntry): Promise<void> =>
-    runOp(
-      '圧縮',
-      () => window.api.compress([e.path]),
-      (z) => `「${basename(z)}」を作成しました`
-    )
-
-  const menuItems = (e: FsEntry): MenuEntry[] => {
-    const isArchive = !e.isDir && ARCHIVE_EXTS.includes(e.ext)
-    return [
-      e.isDir
-        ? { label: '開く', icon: <FolderOpen size={15} />, onClick: () => p.onCurrentDir(e.path) }
-        : {
-            label: '既定のアプリで開く',
-            icon: <ExternalLink size={15} />,
-            onClick: () => window.api.openPath(e.path)
-          },
-      {
-        label: REVEAL_LABEL,
-        icon: <FolderSearch size={15} />,
-        onClick: () => window.api.revealInFolder(e.path)
-      },
-      null,
-      {
-        label: '名前を変更',
-        icon: <Pencil size={15} />,
-        hint: 'F2',
-        onClick: () => startRename(e)
-      },
-      { label: '移動…', icon: <FolderInput size={15} />, onClick: () => setMoving([e]) },
-      ...(isArchive
-        ? [{ label: 'ここに展開', icon: <FolderOutput size={15} />, onClick: () => extract(e) }]
-        : [{ label: 'zip に圧縮', icon: <Package size={15} />, onClick: () => compress(e) }]),
-      {
-        label: 'パスをコピー',
-        icon: <Copy size={15} />,
-        onClick: () => {
-          navigator.clipboard.writeText(e.path)
-          toast('info', 'パスをコピーしました')
-        }
-      },
-      null,
-      {
-        label: `${TRASH_NAME}に移動`,
-        icon: <Trash2 size={15} />,
-        hint: DELETE_KEY,
-        danger: true,
-        onClick: () => trash(e)
-      }
-    ]
-  }
-  const openMenu = (ev: React.MouseEvent, e: FsEntry): void => {
-    ev.preventDefault()
-    ev.stopPropagation()
-    setMenu({ x: ev.clientX, y: ev.clientY, entry: e })
-  }
-
-  /** 一覧でのキー操作: F2 で名前の変更、Delete でごみ箱へ */
-  const onRowKey = (ev: React.KeyboardEvent, e: FsEntry, open: () => void): void => {
-    if (renaming) return
-    if (ev.key === 'F2') {
-      ev.preventDefault()
-      startRename(e)
-    } else if (ev.key === 'Delete' || (isMac && ev.metaKey && ev.key === 'Backspace')) {
-      ev.preventDefault()
-      trash(e)
-    } else if (ev.key === 'Enter' || ev.key === ' ') {
-      ev.preventDefault()
-      open()
-    } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) {
-      ev.preventDefault()
-      const r = (ev.currentTarget as HTMLElement).getBoundingClientRect()
-      setMenu({ x: r.left + 40, y: r.bottom - 6, entry: e })
-    }
-  }
-
-  /** ドラッグで移動: 行をつまんで、一覧のフォルダかフォルダツリーに落とす */
-  const DRAG_TYPE = 'application/x-filehub-paths'
-  const dragProps = (
-    e: FsEntry
-  ): React.HTMLAttributes<HTMLDivElement> & { draggable: boolean } => ({
-    draggable: renaming !== e.path,
-    onDragStart: (ev) => {
-      ev.dataTransfer.setData(DRAG_TYPE, JSON.stringify([e.path]))
-      ev.dataTransfer.effectAllowed = 'move'
-    }
+  // 丸ボタンから送られた機能
+  const { action } = p
+  const layoutRef = useRef(p.layout)
+  const onLayoutRef = useRef(p.onLayout)
+  useLayoutEffect(() => {
+    layoutRef.current = p.layout
+    onLayoutRef.current = p.onLayout
   })
-  const dropProps = (dir: string): React.HTMLAttributes<HTMLDivElement> => ({
-    onDragOver: (ev) => {
-      if (!ev.dataTransfer.types.includes(DRAG_TYPE)) return
-      ev.preventDefault()
-      ev.dataTransfer.dropEffect = 'move'
-      setDropTarget(dir)
-    },
-    onDragLeave: () => setDropTarget((d) => (d === dir ? null : d)),
-    onDrop: (ev) => {
-      setDropTarget(null)
-      const raw = ev.dataTransfer.getData(DRAG_TYPE)
-      if (!raw) return
-      ev.preventDefault()
-      dropPaths(dir, JSON.parse(raw) as string[])
-    }
-  })
-  const dropPaths = (dir: string, paths: string[]): void => {
-    const items = paths
-      .filter((x) => x !== dir)
-      .map((x) => entries.find((e) => e.path === x) ?? ({ path: x, name: basename(x) } as FsEntry))
-    if (items.length) moveTo(items, dir)
-  }
-
-  const renameInput = (e: FsEntry): React.JSX.Element => (
-    <input
-      className="input rename-input"
-      autoFocus
-      value={renameText}
-      onChange={(ev) => setRenameText(ev.target.value)}
-      onClick={(ev) => ev.stopPropagation()}
-      onFocus={(ev) => {
-        // 拡張子の前までを選んだ状態にする
-        const dot = e.isDir ? -1 : e.name.lastIndexOf('.')
-        ev.currentTarget.setSelectionRange(0, dot > 0 ? dot : e.name.length)
-      }}
-      onKeyDown={(ev) => {
-        ev.stopPropagation()
-        if (ev.key === 'Enter') commitRename(e)
-        if (ev.key === 'Escape') setRenaming(null)
-      }}
-      onBlur={() => commitRename(e)}
-    />
-  )
-
-  // フォルダ内容の読み込み
   useEffect(() => {
-    if (!p.currentDir) return
+    if (!action) return
+    if (action.id === 'git') {
+      setPanel((cur) => {
+        if (cur !== 'git') setBackPanel(cur === 'extra' || cur === 'terminal' ? cur : 'preview')
+        return 'git'
+      })
+      setGitMounted(true)
+      // プレビューの欄をしまっていたら戻す
+      if (layoutRef.current.hidden.includes('panel'))
+        onLayoutRef.current(restorePane(layoutRef.current, 'panel'))
+    } else if (action.id === 'organize') setOrganizing(true)
+  }, [action])
+
+  /* ---------- フォルダ内容の読み込み・自動更新 ---------- */
+
+  const { currentDir, refreshKey, refresh } = st
+  useEffect(() => {
+    if (!currentDir) return
     let alive = true
     setLoading(true)
     const job = recursive
-      ? window.api.scanDir(p.currentDir).then((r) => {
+      ? window.api.scanDir(currentDir).then((r) => {
           if (alive) setTruncated(r.truncated)
           return r.entries
         })
-      : window.api.listDir(p.currentDir).then((r) => {
+      : window.api.listDir(currentDir).then((r) => {
           if (alive) setTruncated(false)
           return r
         })
@@ -525,11 +353,28 @@ export function FileBrowser(p: Props): React.JSX.Element {
     return () => {
       alive = false
     }
-  }, [p.currentDir, recursive, p.refreshKey, toast])
+  }, [currentDir, recursive, refreshKey, toast])
+
+  // 開いているフォルダが変わったら自動で読み直す (更新ボタンは不要)
+  useEffect(() => {
+    if (!currentDir) return
+    window.api.watchDir(watchId, currentDir, recursive)
+    const off = window.api.onDirChanged((id) => id === watchId && refresh())
+    return () => {
+      off()
+      window.api.unwatchDir(watchId)
+    }
+  }, [currentDir, recursive, watchId, refresh])
+
+  // フォルダを移ったら選択を外す
+  useEffect(() => {
+    setSel([])
+    setAnchor(null)
+  }, [currentDir])
 
   // カテゴリに該当するファイルだけを対象にする
   const files = useMemo(
-    () => entries.filter((e) => !e.isDir && categoryOf(e.ext, p.categories)),
+    () => entries.filter((e) => !e.isDir && categoryOf(e.ext, p.categories, e.name)),
     [entries, p.categories]
   )
   const folders = useMemo(
@@ -540,7 +385,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
   const counts = useMemo(() => {
     const m = new Map<string, number>()
     for (const f of files) {
-      const c = categoryOf(f.ext, p.categories)!
+      const c = categoryOf(f.ext, p.categories, f.name)!
       m.set(c.id, (m.get(c.id) ?? 0) + 1)
     }
     return m
@@ -549,7 +394,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     const list = files.filter((f) => {
-      if (tags.size && !tags.has(categoryOf(f.ext, p.categories)!.id)) return false
+      if (tags.size && !tags.has(categoryOf(f.ext, p.categories, f.name)!.id)) return false
       if (q && !f.name.toLowerCase().includes(q) && !(f.rel ?? '').toLowerCase().includes(q))
         return false
       return true
@@ -572,6 +417,15 @@ export function FileBrowser(p: Props): React.JSX.Element {
     return q ? folders.filter((f) => f.name.toLowerCase().includes(q)) : folders
   }, [folders, query])
 
+  /** 一覧の並び (フォルダ → ファイル) */
+  const rows = useMemo(() => [...visibleFolders, ...visible], [visibleFolders, visible])
+  const selectedEntries = useMemo(() => rows.filter((r) => selSet.has(r.path)), [rows, selSet])
+
+  const { onSelectionChange } = p
+  useEffect(() => {
+    onSelectionChange?.(selectedEntries)
+  }, [selectedEntries, onSelectionChange])
+
   const toggleTag = (id: string): void =>
     setTags((s) => {
       const n = new Set(s)
@@ -580,11 +434,555 @@ export function FileBrowser(p: Props): React.JSX.Element {
       return n
     })
 
+  /* ---------- ファイル操作 ---------- */
+
+  const [menu, setMenu] = useState<{ x: number; y: number; entry: FsEntry | null } | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameText, setRenameText] = useState('')
+  const [moving, setMoving] = useState<FsEntry[] | null>(null)
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [busyOp, setBusyOp] = useState<string | null>(null)
+
+  /** 操作したものが選択中なら、選択を付け替える (null なら選択を外す) */
+  const followSelection = (oldPath: string, newPath: string | null): void => {
+    const s = st.selected
+    if (s && s.path === oldPath)
+      st.setSelected(newPath ? { ...s, path: newPath, name: basename(newPath) } : null)
+  }
+
+  const label = (items: { name: string }[]): string =>
+    items.length === 1 ? `「${items[0].name}」` : `${items.length} 件`
+
+  const select = (
+    e: FsEntry,
+    ev?: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }
+  ): void => {
+    const additive = ev && (ev.ctrlKey || (isMac && ev.metaKey))
+    if (ev?.shiftKey && anchor) {
+      const a = rows.findIndex((r) => r.path === anchor)
+      const b = rows.findIndex((r) => r.path === e.path)
+      if (a >= 0 && b >= 0) {
+        const range = rows.slice(Math.min(a, b), Math.max(a, b) + 1).map((r) => r.path)
+        setSel(additive ? [...new Set([...sel, ...range])] : range)
+      }
+    } else if (additive) {
+      setSel((s) => (s.includes(e.path) ? s.filter((x) => x !== e.path) : [...s, e.path]))
+      setAnchor(e.path)
+    } else {
+      setSel([e.path])
+      setAnchor(e.path)
+    }
+    if (!e.isDir) {
+      st.setSelected(e)
+      setPanel((cur) => (cur === 'git' ? cur : 'preview'))
+    }
+  }
+
+  const open = (e: FsEntry): void => {
+    if (e.isDir) st.setCurrentDir(e.path)
+    else window.api.openPath(e.path).catch((err) => toast('error', errorMessage(err)))
+  }
+
+  const startRename = (e: FsEntry): void => {
+    setRenaming(e.path)
+    setRenameText(e.name)
+  }
+  const commitRename = async (e: FsEntry): Promise<void> => {
+    const name = renameText.trim()
+    setRenaming(null)
+    if (!name || name === e.name) return
+    try {
+      const np = await window.api.rename(e.path, name)
+      toast('success', `「${name}」に名前を変更しました`)
+      followSelection(e.path, np)
+      setSel([np])
+      pushUndo({
+        label: '名前の変更',
+        undo: async () => {
+          await window.api.rename(np, e.name)
+        }
+      })
+      refresh()
+    } catch (err) {
+      toast('error', `名前を変更できませんでした: ${errorMessage(err)}`)
+    }
+  }
+
+  const trash = async (items: FsEntry[]): Promise<void> => {
+    if (!items.length) return
+    if (
+      !confirm(`${label(items)}を${TRASH_NAME}に移動しますか？\n（${TRASH_NAME}から元に戻せます）`)
+    )
+      return
+    try {
+      await window.api.trash(items.map((i) => i.path))
+      toast('success', `${label(items)}を${TRASH_NAME}に移動しました`)
+      items.forEach((i) => followSelection(i.path, null))
+      setSel([])
+      refresh()
+    } catch (err) {
+      toast('error', `削除できませんでした: ${errorMessage(err)}`)
+    }
+  }
+
+  const moveTo = async (paths: string[], dest: string): Promise<void> => {
+    const items = paths.filter((x) => !samePath(x, dest) && !samePath(parentDir(x), dest))
+    if (!items.length) return
+    try {
+      const moved = await window.api.move(items, dest)
+      items.forEach((x, k) => followSelection(x, moved[k]))
+      toast(
+        'success',
+        `${label(items.map((x) => ({ name: basename(x) })))}を「${basename(dest) || dest}」に移動しました`
+      )
+      pushUndo({
+        label: '移動',
+        undo: async () => {
+          await window.api.movePairs(moved.map((m, k) => ({ from: m, to: items[k] })))
+        }
+      })
+      refresh()
+    } catch (err) {
+      toast('error', `移動できませんでした: ${errorMessage(err)}`)
+    }
+  }
+
+  const copyTo = async (paths: string[], dest: string): Promise<void> => {
+    if (!paths.length) return
+    setBusyOp('コピー')
+    try {
+      const copied = await window.api.copy(paths, dest)
+      toast('success', `${label(paths.map((x) => ({ name: basename(x) })))}をコピーしました`)
+      pushUndo({ label: 'コピー', undo: () => window.api.trash(copied) })
+      if (samePath(dest, currentDir)) setSel(copied)
+      refresh()
+    } catch (err) {
+      toast('error', `コピーできませんでした: ${errorMessage(err)}`)
+    } finally {
+      setBusyOp(null)
+    }
+  }
+
+  const clipCopy = (items: FsEntry[], cut: boolean): void => {
+    if (!items.length) return
+    setFileClip({ paths: items.map((i) => i.path), cut })
+    toast('info', `${label(items)}を${cut ? '切り取り' : 'コピー'}しました`)
+  }
+
+  const paste = async (dest = currentDir): Promise<void> => {
+    const src = await readPasteSource()
+    if (!src || !src.paths.length) {
+      toast('info', '貼り付けるファイルがありません')
+      return
+    }
+    if (src.cut) {
+      await moveTo(src.paths, dest)
+      setFileClip(null)
+    } else await copyTo(src.paths, dest)
+  }
+
+  const undo = async (): Promise<void> => {
+    try {
+      const l = await popUndo()
+      if (l) {
+        toast('success', `「${l}」を元に戻しました`)
+        refresh()
+      } else toast('info', '元に戻せる操作はありません')
+    } catch (err) {
+      toast('error', `元に戻せませんでした: ${errorMessage(err)}`)
+    }
+  }
+
+  const createFolder = async (): Promise<void> => {
+    const name = newFolder?.trim()
+    if (!name) return setNewFolder(null)
+    try {
+      const path = await window.api.createFolder(currentDir, name)
+      setNewFolder(null)
+      toast('success', `フォルダ「${name}」を作成しました`)
+      pushUndo({ label: 'フォルダの作成', undo: () => window.api.trash([path]) })
+      refresh()
+      setSel([path])
+    } catch (e) {
+      toast('error', errorMessage(e))
+    }
+  }
+
+  const runOp = async (
+    opLabel: string,
+    fn: () => Promise<string>,
+    done: (r: string) => string
+  ): Promise<void> => {
+    setBusyOp(opLabel)
+    try {
+      const r = await fn()
+      toast('success', done(r))
+      refresh()
+    } catch (err) {
+      toast('error', `${opLabel}できませんでした: ${errorMessage(err)}`)
+    } finally {
+      setBusyOp(null)
+    }
+  }
+
+  /** 操作の対象 (右クリックしたものが選択に含まれていれば選択全体) */
+  const targetsFor = (e: FsEntry): FsEntry[] =>
+    selSet.has(e.path) && selectedEntries.length > 1 ? selectedEntries : [e]
+
+  const menuItems = (e: FsEntry | null): MenuEntry[] => {
+    if (!e)
+      return [
+        {
+          label: '貼り付け',
+          icon: <ClipboardPaste size={15} />,
+          hint: `${MOD_KEY}V`,
+          onClick: () => paste()
+        },
+        {
+          label: '新しいフォルダ',
+          icon: <FolderPlus size={15} />,
+          hint: `${MOD_KEY}Shift+N`,
+          onClick: () => setNewFolder('')
+        },
+        { label: '元に戻す', icon: <Undo2 size={15} />, hint: `${MOD_KEY}Z`, onClick: undo },
+        null,
+        {
+          label: REVEAL_LABEL,
+          icon: <FolderSearch size={15} />,
+          onClick: () => window.api.openPath(currentDir)
+        }
+      ]
+    const items = targetsFor(e)
+    const multi = items.length > 1
+    const isArchive = !e.isDir && ARCHIVE_EXTS.includes(e.ext)
+    return [
+      ...(multi
+        ? []
+        : [
+            e.isDir
+              ? {
+                  label: '開く',
+                  icon: <FolderOpen size={15} />,
+                  onClick: () => st.setCurrentDir(e.path)
+                }
+              : {
+                  label: '既定のアプリで開く',
+                  icon: <ExternalLink size={15} />,
+                  onClick: () => window.api.openPath(e.path)
+                },
+            ...(e.isDir
+              ? [
+                  {
+                    label: '新しいタブで開く',
+                    icon: <Plus size={15} />,
+                    onClick: () => st.newTab(e.path)
+                  }
+                ]
+              : []),
+            {
+              label: REVEAL_LABEL,
+              icon: <FolderSearch size={15} />,
+              onClick: () => window.api.revealInFolder(e.path)
+            }
+          ]),
+      null,
+      {
+        label: multi ? `${items.length} 件をコピー` : 'コピー',
+        icon: <Copy size={15} />,
+        hint: `${MOD_KEY}C`,
+        onClick: () => clipCopy(items, false)
+      },
+      {
+        label: '切り取り',
+        icon: <Scissors size={15} />,
+        hint: `${MOD_KEY}X`,
+        onClick: () => clipCopy(items, true)
+      },
+      ...(e.isDir && !multi
+        ? [
+            {
+              label: 'このフォルダに貼り付け',
+              icon: <ClipboardPaste size={15} />,
+              onClick: () => paste(e.path)
+            }
+          ]
+        : []),
+      {
+        label: '複製',
+        icon: <CopyPlus size={15} />,
+        hint: `${MOD_KEY}D`,
+        onClick: () =>
+          copyTo(
+            items.map((i) => i.path),
+            parentDir(e.path)
+          )
+      },
+      null,
+      ...(multi
+        ? []
+        : [
+            {
+              label: '名前を変更',
+              icon: <Pencil size={15} />,
+              hint: 'F2',
+              onClick: () => startRename(e)
+            }
+          ]),
+      { label: '移動…', icon: <FolderInput size={15} />, onClick: () => setMoving(items) },
+      ...(isArchive && !multi
+        ? [
+            {
+              label: 'ここに展開',
+              icon: <FolderOutput size={15} />,
+              onClick: () =>
+                runOp(
+                  '展開',
+                  () => window.api.extract(e.path),
+                  (d) => `「${basename(d)}」に展開しました`
+                )
+            }
+          ]
+        : [
+            {
+              label: 'zip に圧縮',
+              icon: <Package size={15} />,
+              onClick: () =>
+                runOp(
+                  '圧縮',
+                  () => window.api.compress(items.map((i) => i.path)),
+                  (z) => `「${basename(z)}」を作成しました`
+                )
+            }
+          ]),
+      {
+        label: 'パスをコピー',
+        icon: <Link2 size={15} />,
+        onClick: () => {
+          navigator.clipboard.writeText(items.map((i) => i.path).join('\n'))
+          toast('info', 'パスをコピーしました')
+        }
+      },
+      null,
+      {
+        label: `${TRASH_NAME}に移動`,
+        icon: <Trash2 size={15} />,
+        hint: DELETE_KEY,
+        danger: true,
+        onClick: () => trash(items)
+      }
+    ]
+  }
+  const openMenu = (ev: React.MouseEvent, e: FsEntry | null): void => {
+    ev.preventDefault()
+    ev.stopPropagation()
+    if (e && !selSet.has(e.path)) select(e)
+    setMenu({ x: ev.clientX, y: ev.clientY, entry: e })
+  }
+
+  /* ---------- キー操作 ---------- */
+
+  const focusRow = (path: string): void => {
+    requestAnimationFrame(() => {
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)
+      el?.focus()
+      el?.scrollIntoView({ block: 'nearest' })
+    })
+  }
+
+  const [editingPath, setEditingPath] = useState<string | null>(null)
+  const atRoot = !!p.rootDir && samePath(currentDir, p.rootDir)
+  const up = (): void => {
+    if (!atRoot) st.setCurrentDir(parentDir(currentDir))
+  }
+
+  // 画面全体のショートカット (入力欄・ターミナルの中では効かない)
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  useLayoutEffect(() => {
+    keyRef.current = (e: KeyboardEvent): void => {
+      if (!p.active || !p.rootDir || renaming) return
+      const mod = e.ctrlKey || (isMac && e.metaKey)
+      const k = e.key
+      // タブ・履歴は入力中でも使えるようにする
+      if (mod && !e.shiftKey && k.toLowerCase() === 't') {
+        e.preventDefault()
+        st.newTab(currentDir)
+        return
+      }
+      if (mod && k.toLowerCase() === 'w') {
+        e.preventDefault()
+        st.closeTab(st.activeTab)
+        return
+      }
+      if (mod && k === 'Tab') {
+        e.preventDefault()
+        const i = st.tabs.findIndex((t) => t.id === st.activeTab)
+        const n = st.tabs.length
+        st.switchTab(st.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id)
+        return
+      }
+      if (e.altKey && k === 'ArrowLeft') {
+        e.preventDefault()
+        st.back()
+        return
+      }
+      if (e.altKey && k === 'ArrowRight') {
+        e.preventDefault()
+        st.forward()
+        return
+      }
+      if (isEditable(e.target)) return
+      if (e.altKey && k === 'ArrowUp') {
+        e.preventDefault()
+        up()
+        return
+      }
+      const focus = rows.find((r) => r.path === (sel[sel.length - 1] ?? ''))
+      if (mod && k.toLowerCase() === 'a') {
+        e.preventDefault()
+        setSel(rows.map((r) => r.path))
+      } else if (mod && k.toLowerCase() === 'c') {
+        e.preventDefault()
+        clipCopy(selectedEntries, false)
+      } else if (mod && k.toLowerCase() === 'x') {
+        e.preventDefault()
+        clipCopy(selectedEntries, true)
+      } else if (mod && k.toLowerCase() === 'v') {
+        e.preventDefault()
+        paste()
+      } else if (mod && k.toLowerCase() === 'd') {
+        e.preventDefault()
+        if (selectedEntries.length)
+          copyTo(
+            selectedEntries.map((s) => s.path),
+            currentDir
+          )
+      } else if (mod && k.toLowerCase() === 'z') {
+        e.preventDefault()
+        undo()
+      } else if (mod && e.shiftKey && k.toLowerCase() === 'n') {
+        e.preventDefault()
+        setNewFolder('')
+      } else if (mod && k.toLowerCase() === 'f') {
+        e.preventDefault()
+        searchRef.current?.focus()
+      } else if (mod && k.toLowerCase() === 'l') {
+        e.preventDefault()
+        setEditingPath(currentDir)
+      } else if (k === 'F5') {
+        e.preventDefault()
+        refresh()
+      } else if (k === 'F2' && focus) {
+        e.preventDefault()
+        startRename(focus)
+      } else if (
+        (k === 'Delete' || (isMac && e.metaKey && k === 'Backspace')) &&
+        selectedEntries.length
+      ) {
+        e.preventDefault()
+        trash(selectedEntries)
+      } else if (k === 'Backspace') {
+        e.preventDefault()
+        st.back()
+      } else if (k === 'Enter' && focus) {
+        e.preventDefault()
+        open(focus)
+      } else if (k === 'Escape') {
+        setSel([])
+      } else if ((k === 'ArrowDown' || k === 'ArrowUp') && rows.length) {
+        e.preventDefault()
+        const i = focus ? rows.indexOf(focus) : -1
+        const next = rows[Math.max(0, Math.min(rows.length - 1, i + (k === 'ArrowDown' ? 1 : -1)))]
+        select(next, { ctrlKey: false, metaKey: false, shiftKey: e.shiftKey })
+        if (!e.shiftKey) setAnchor(next.path)
+        focusRow(next.path)
+      }
+    }
+  })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => keyRef.current(e)
+    // マウスの「戻る / 進む」ボタン
+    const onMouse = (e: MouseEvent): void => {
+      if (!p.active) return
+      if (e.button === 3) st.back()
+      if (e.button === 4) st.forward()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mouseup', onMouse)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mouseup', onMouse)
+    }
+  }, [p.active, st])
+
+  /* ---------- ドラッグ & ドロップ (アプリの外とも) ---------- */
+
+  const dragProps = (
+    e: FsEntry
+  ): React.HTMLAttributes<HTMLDivElement> & { draggable: boolean } => ({
+    draggable: renaming !== e.path,
+    onDragStart: (ev) => {
+      // OS のドラッグにする (エクスプローラー・デスクトップ・メールなどにも落とせる)
+      ev.preventDefault()
+      const paths = selSet.has(e.path) ? selectedEntries.map((s) => s.path) : [e.path]
+      if (!selSet.has(e.path)) select(e)
+      draggingOut = paths
+      window.api.startDrag(paths)
+      setTimeout(() => (draggingOut = null), 60_000)
+    }
+  })
+  const dropProps = (dir: string): React.HTMLAttributes<HTMLDivElement> => ({
+    onDragOver: (ev) => {
+      if (!ev.dataTransfer.types.includes('Files')) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      const internal = !!draggingOut
+      const copy = internal ? ev.ctrlKey || ev.altKey : !ev.shiftKey
+      ev.dataTransfer.dropEffect = copy ? 'copy' : 'move'
+      setDropTarget(dir)
+    },
+    onDragLeave: () => setDropTarget((d) => (d === dir ? null : d)),
+    onDrop: (ev) => {
+      setDropTarget(null)
+      if (!ev.dataTransfer.files.length) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      const paths = Array.from(ev.dataTransfer.files)
+        .map((f) => window.api.pathForFile(f))
+        .filter(Boolean)
+      const internal = !!draggingOut && paths.every((x) => draggingOut!.some((d) => samePath(d, x)))
+      draggingOut = null
+      const copy = internal ? ev.ctrlKey || ev.altKey : !ev.shiftKey
+      if (copy) copyTo(paths, dir)
+      else moveTo(paths, dir)
+    }
+  })
+
+  const renameInput = (e: FsEntry): React.JSX.Element => (
+    <input
+      className="input rename-input"
+      autoFocus
+      value={renameText}
+      onChange={(ev) => setRenameText(ev.target.value)}
+      onClick={(ev) => ev.stopPropagation()}
+      onFocus={(ev) => {
+        // 拡張子の前までを選んだ状態にする
+        const dot = e.isDir ? -1 : e.name.lastIndexOf('.')
+        ev.currentTarget.setSelectionRange(0, dot > 0 ? dot : e.name.length)
+      }}
+      onKeyDown={(ev) => {
+        ev.stopPropagation()
+        if (ev.key === 'Enter') commitRename(e)
+        if (ev.key === 'Escape') setRenaming(null)
+      }}
+      onBlur={() => commitRename(e)}
+    />
+  )
+
   // パンくずリスト (ルートからの相対)
   const crumbs = useMemo(() => {
-    if (!p.rootDir || !p.currentDir) return []
+    if (!p.rootDir || !currentDir) return []
     const sep = sepOf(p.rootDir)
-    const rel = p.currentDir.slice(p.rootDir.length).split(/[\\/]/).filter(Boolean)
+    const rel = currentDir.slice(p.rootDir.length).split(/[\\/]/).filter(Boolean)
     const out = [{ name: basename(p.rootDir) || p.rootDir, path: p.rootDir }]
     let acc = p.rootDir.replace(/[\\/]+$/, '')
     for (const r of rel) {
@@ -592,96 +990,216 @@ export function FileBrowser(p: Props): React.JSX.Element {
       out.push({ name: r, path: acc })
     }
     return out
-  }, [p.rootDir, p.currentDir])
+  }, [p.rootDir, currentDir])
+
+  const goPath = async (raw: string): Promise<void> => {
+    const path = raw.trim().replace(/^"|"$/g, '')
+    setEditingPath(null)
+    if (!path || samePath(path, currentDir)) return
+    try {
+      if (!(await window.api.exists(path))) throw new Error('見つかりません')
+      const list = await window.api.listDir(path).catch(() => null)
+      if (!list) {
+        // ファイルなら、そのフォルダを開いて選ぶ
+        const dir = parentDir(path)
+        if (
+          p.rootDir &&
+          (samePath(dir, p.rootDir) || dir.toLowerCase().startsWith(p.rootDir.toLowerCase()))
+        )
+          st.setCurrentDir(dir)
+        else p.onChangeRoot(dir)
+        return
+      }
+      if (
+        p.rootDir &&
+        path.toLowerCase().startsWith(p.rootDir.replace(/[\\/]+$/, '').toLowerCase())
+      )
+        st.setCurrentDir(path)
+      else p.onChangeRoot(path)
+    } catch (e) {
+      toast('error', `開けません: ${errorMessage(e)}`)
+    }
+  }
 
   if (!p.rootDir) {
     return (
       <div className="page">
-        <header className="page-header">
-          <div>
-            <h1>{p.title}</h1>
-            <p className="subtitle">{p.subtitle}</p>
-          </div>
-        </header>
         <div className="welcome card">
           <div className="welcome-icon">{p.emptyIcon}</div>
           <h2>フォルダを選択してください</h2>
           <p>フォルダを選ぶと、中のファイルとサブフォルダが表示されます。</p>
           <button className="btn btn-primary" onClick={p.onPickRoot}>
-            <FolderOpen size={18} /> フォルダを選択
+            <FolderOpen size={16} /> フォルダを選択
           </button>
         </div>
       </div>
     )
   }
 
-  const atRoot = p.currentDir.replace(/[\\/]+$/, '') === p.rootDir.replace(/[\\/]+$/, '')
+  const rowProps = (
+    f: FsEntry
+  ): React.HTMLAttributes<HTMLDivElement> & Record<string, unknown> => ({
+    role: 'button',
+    tabIndex: 0,
+    'data-path': f.path,
+    'aria-selected': selSet.has(f.path),
+    onClick: (ev: React.MouseEvent) => {
+      if (renaming === f.path) return
+      select(f, ev)
+    },
+    onDoubleClick: () => renaming !== f.path && open(f),
+    onContextMenu: (ev: React.MouseEvent) => openMenu(ev, f)
+  })
+  const rowClass = (f: FsEntry, extra = ''): string =>
+    `file-row ${extra} ${selSet.has(f.path) ? 'selected' : ''} ${
+      st.selected?.path === f.path ? 'focused' : ''
+    } ${cutPaths.has(f.path) ? 'is-cut' : ''} ${dropTarget === f.path ? 'drop-target' : ''}`
 
   return (
     <div className="page">
-      <header className="page-header">
-        <div>
-          <h1>{p.title}</h1>
-          <p className="subtitle">{p.subtitle}</p>
-        </div>
-        <div className="header-actions">
-          <button className="path-pill" onClick={p.onPickRoot} title="フォルダを変更">
-            <FolderOpen size={16} />
-            <span>
-              <bdi>{p.rootDir}</bdi>
-            </span>
-          </button>
-          <button className="btn-icon" onClick={p.onRefresh} title="再読み込み">
-            <RefreshCw size={17} className={loading ? 'spin' : ''} />
-          </button>
-          {p.headerActions}
+      {/* タブ */}
+      <div className="tabbar">
+        <span className="page-title">{p.title}</span>
+        <div className="tabs-strip">
+          {st.tabs.map((t) => (
+            <div
+              key={t.id}
+              className={`ftab ${t.id === st.activeTab ? 'active' : ''}`}
+              onClick={() => st.switchTab(t.id)}
+              onAuxClick={(e) => e.button === 1 && st.closeTab(t.id)}
+              title={t.dir}
+            >
+              <Folder size={13} />
+              <span>{basename(t.dir) || t.dir}</span>
+              {st.tabs.length > 1 && (
+                <button
+                  className="ftab-close"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    st.closeTab(t.id)
+                  }}
+                  title={`タブを閉じる (${MOD_KEY}W)`}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          ))}
           <button
-            className={`btn-icon git-btn ${panel === 'git' ? 'on' : ''}`}
-            onClick={() => (panel === 'git' ? setPanel(backPanel) : openGit())}
-            title="Git（リポジトリの確認・コミット・プッシュ）"
+            className="ftab-add"
+            onClick={() => st.newTab(currentDir)}
+            title={`新しいタブ (${MOD_KEY}T)`}
           >
-            <GitBranch size={18} />
+            <Plus size={14} />
           </button>
         </div>
-      </header>
+        <button className="path-pill" onClick={p.onPickRoot} title="表示するフォルダを変更">
+          <FolderOpen size={14} />
+          <span>
+            <bdi>{p.rootDir}</bdi>
+          </span>
+        </button>
+      </div>
 
+      {/* アドレスバー・検索 */}
       <div className="toolbar">
-        <div className="search">
+        <div className="nav-buttons">
+          <button
+            className="btn-icon small ghost"
+            disabled={!st.canBack}
+            onClick={st.back}
+            title="戻る (Alt+←)"
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <button
+            className="btn-icon small ghost"
+            disabled={!st.canForward}
+            onClick={st.forward}
+            title="進む (Alt+→)"
+          >
+            <ChevronRight size={16} />
+          </button>
+          <button
+            className="btn-icon small ghost"
+            disabled={atRoot}
+            onClick={up}
+            title="上のフォルダへ (Alt+↑)"
+          >
+            <ArrowUp size={15} />
+          </button>
+        </div>
+        {editingPath !== null ? (
           <input
+            className="address-input"
+            autoFocus
+            value={editingPath}
+            onChange={(e) => setEditingPath(e.target.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={() => setEditingPath(null)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') goPath(editingPath)
+              if (e.key === 'Escape') setEditingPath(null)
+            }}
+          />
+        ) : (
+          <div
+            className="address"
+            onClick={(e) => e.target === e.currentTarget && setEditingPath(currentDir)}
+            title={`クリックでパスを入力 (${MOD_KEY}L)`}
+          >
+            {crumbs.map((c, i) => (
+              <span key={c.path} className="crumb-wrap" {...dropProps(c.path)}>
+                {i > 0 && <ChevronRight size={12} className="crumb-sep" />}
+                <button
+                  className={`crumb ${dropTarget === c.path ? 'drop-target' : ''}`}
+                  onClick={() => st.setCurrentDir(c.path)}
+                >
+                  {c.name}
+                </button>
+              </span>
+            ))}
+            {loading && <RefreshCw size={12} className="spin address-spin" />}
+          </div>
+        )}
+        <div className="search">
+          <Search size={14} />
+          <input
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
             placeholder="ファイル名で検索"
           />
-          {query ? (
+          {query && (
             <button className="search-clear" onClick={() => setQuery('')}>
-              <X size={15} />
+              <X size={13} />
             </button>
-          ) : (
-            <Search size={16} />
           )}
         </div>
-        <div className="tags">
-          <button
-            className={`tag ${tags.size === 0 ? 'active' : ''}`}
-            onClick={() => setTags(new Set())}
-          >
-            すべて <span className="tag-count">{files.length}</span>
-          </button>
-          {p.categories.map((c) => {
-            const n = counts.get(c.id) ?? 0
-            if (n === 0 && !tags.has(c.id)) return null
-            return (
-              <button
-                key={c.id}
-                className={`tag ${tags.has(c.id) ? 'active' : ''}`}
-                onClick={() => toggleTag(c.id)}
-              >
-                <span className="dot" style={{ background: c.color }} />
-                {c.label} <span className="tag-count">{n}</span>
-              </button>
-            )
-          })}
-        </div>
+      </div>
+
+      <div className="tags">
+        <button
+          className={`tag ${tags.size === 0 ? 'active' : ''}`}
+          onClick={() => setTags(new Set())}
+        >
+          すべて <span className="tag-count">{files.length}</span>
+        </button>
+        {p.categories.map((c) => {
+          const n = counts.get(c.id) ?? 0
+          if (n === 0 && !tags.has(c.id)) return null
+          return (
+            <button
+              key={c.id}
+              className={`tag ${tags.has(c.id) ? 'active' : ''}`}
+              onClick={() => toggleTag(c.id)}
+            >
+              <span className="dot" style={{ background: c.color }} />
+              {c.label} <span className="tag-count">{n}</span>
+            </button>
+          )
+        })}
       </div>
 
       <div className={`browser panes ${live ? 'is-resizing' : ''}`} ref={browserRef}>
@@ -693,9 +1211,9 @@ export function FileBrowser(p: Props): React.JSX.Element {
             </div>
             <FolderTree
               root={p.rootDir}
-              current={p.currentDir}
-              onSelect={p.onCurrentDir}
-              refreshKey={p.refreshKey}
+              current={currentDir}
+              onSelect={st.setCurrentDir}
+              refreshKey={refreshKey}
               dropTarget={dropTarget}
               dropProps={dropProps}
             />
@@ -706,24 +1224,11 @@ export function FileBrowser(p: Props): React.JSX.Element {
         <section {...paneProps('list')} data-pane="list">
           <div className="card list-card">
             <div className="list-head">
-              <div className="crumbs">
-                <button
-                  className="btn-icon small"
-                  disabled={atRoot}
-                  onClick={() => p.onCurrentDir(parentDir(p.currentDir))}
-                  title="上のフォルダへ"
-                >
-                  <ArrowUp size={15} />
-                </button>
-                {crumbs.map((c, i) => (
-                  <span key={c.path} className="crumb-wrap">
-                    {i > 0 && <ChevronRight size={13} className="crumb-sep" />}
-                    <button className="crumb" onClick={() => p.onCurrentDir(c.path)}>
-                      {c.name}
-                    </button>
-                  </span>
-                ))}
-              </div>
+              <span className="list-count">
+                {selectedEntries.length > 0
+                  ? `${selectedEntries.length} 件を選択`
+                  : `${visibleFolders.length + visible.length} 項目`}
+              </span>
               <div className="list-options">
                 <label
                   className={`chip-toggle ${recursive ? 'on' : ''}`}
@@ -734,7 +1239,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
                     checked={recursive}
                     onChange={(e) => setRecursive(e.target.checked)}
                   />
-                  <Layers size={14} /> <span className="opt-label">サブフォルダも含む</span>
+                  <Layers size={13} /> <span className="opt-label">サブフォルダも</span>
                 </label>
                 <select
                   className="select"
@@ -746,16 +1251,9 @@ export function FileBrowser(p: Props): React.JSX.Element {
                   <option value="size">サイズ順</option>
                 </select>
                 <button
-                  className="btn small organize-btn"
-                  onClick={() => setOrganizing(true)}
-                  title="ファイル一括整理：フォルダを作って、ファイルやフォルダをまとめて移動する"
-                >
-                  <LayoutPanelLeft size={14} /> <span className="opt-label">一括整理</span>
-                </button>
-                <button
-                  className="btn-icon small"
+                  className="btn-icon small ghost"
                   onClick={() => setNewFolder('')}
-                  title="このフォルダの中に新しいフォルダを作成"
+                  title={`新しいフォルダ (${MOD_KEY}Shift+N)`}
                 >
                   <FolderPlus size={15} />
                 </button>
@@ -765,12 +1263,12 @@ export function FileBrowser(p: Props): React.JSX.Element {
 
             {newFolder !== null && (
               <div className="inline-form">
-                <FolderPlus size={16} />
+                <FolderPlus size={15} />
                 <input
                   className="input"
                   autoFocus
                   value={newFolder}
-                  placeholder={`「${basename(p.currentDir)}」の中に作るフォルダ名`}
+                  placeholder={`「${basename(currentDir)}」の中に作るフォルダ名`}
                   onChange={(e) => setNewFolder(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing) createFolder()
@@ -789,22 +1287,24 @@ export function FileBrowser(p: Props): React.JSX.Element {
               </div>
             )}
 
-            <div className="file-list">
+            <div
+              className={`file-list ${dropTarget === currentDir ? 'drop-into' : ''}`}
+              ref={listRef}
+              onContextMenu={(ev) => openMenu(ev, null)}
+              onClick={(ev) => ev.target === ev.currentTarget && setSel([])}
+              {...dropProps(currentDir)}
+            >
               {visibleFolders.map((f) => (
                 <div
                   key={f.path}
-                  role="button"
-                  tabIndex={0}
-                  className={`file-row folder ${dropTarget === f.path ? 'drop-target' : ''}`}
-                  onClick={() => renaming !== f.path && p.onCurrentDir(f.path)}
-                  onContextMenu={(ev) => openMenu(ev, f)}
-                  onKeyDown={(ev) => onRowKey(ev, f, () => p.onCurrentDir(f.path))}
+                  className={rowClass(f, 'folder')}
                   title={f.name}
+                  {...rowProps(f)}
                   {...dragProps(f)}
                   {...dropProps(f.path)}
                 >
                   <span className="file-icon folder-icon">
-                    <Folder size={18} />
+                    <Folder size={16} />
                   </span>
                   <span className="file-main">
                     {renaming === f.path ? (
@@ -820,31 +1320,14 @@ export function FileBrowser(p: Props): React.JSX.Element {
                     title="操作メニュー"
                     onClick={(ev) => openMenu(ev, f)}
                   >
-                    <MoreHorizontal size={16} />
+                    <MoreHorizontal size={15} />
                   </span>
                 </div>
               ))}
               {visible.map((f) => {
-                const c = categoryOf(f.ext, p.categories)
-                const select = (): void => {
-                  p.onSelect(f)
-                  setPanel('preview')
-                }
+                const c = categoryOf(f.ext, p.categories, f.name)
                 return (
-                  <div
-                    key={f.path}
-                    role="button"
-                    tabIndex={0}
-                    className={`file-row ${p.selected?.path === f.path ? 'selected' : ''}`}
-                    onClick={() => renaming !== f.path && select()}
-                    onDoubleClick={() => renaming !== f.path && window.api.openPath(f.path)}
-                    onContextMenu={(ev) => {
-                      p.onSelect(f)
-                      openMenu(ev, f)
-                    }}
-                    onKeyDown={(ev) => onRowKey(ev, f, select)}
-                    {...dragProps(f)}
-                  >
+                  <div key={f.path} className={rowClass(f)} {...rowProps(f)} {...dragProps(f)}>
                     <span className="file-icon" style={{ color: c?.color }}>
                       {fileIcon(c)}
                     </span>
@@ -855,9 +1338,6 @@ export function FileBrowser(p: Props): React.JSX.Element {
                         <span className="file-name">{f.name}</span>
                       )}
                       {f.rel ? <span className="file-rel">{f.rel}</span> : null}
-                    </span>
-                    <span className="pill" style={{ color: c?.color, background: `${c?.color}1a` }}>
-                      {c?.label}
                     </span>
                     <span className="file-meta">
                       {formatSize(f.size)}
@@ -870,7 +1350,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
                       title="操作メニュー（右クリックでも開けます）"
                       onClick={(ev) => openMenu(ev, f)}
                     >
-                      <MoreHorizontal size={16} />
+                      <MoreHorizontal size={15} />
                     </span>
                   </div>
                 )
@@ -894,7 +1374,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
                   className={panel === 'preview' ? 'active' : ''}
                   onClick={() => setPanel('preview')}
                 >
-                  <Eye size={15} /> プレビュー
+                  <Eye size={14} /> プレビュー
                 </button>
                 <button
                   className={panel === 'terminal' ? 'active' : ''}
@@ -903,7 +1383,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
                     setTermMounted(true)
                   }}
                 >
-                  <SquareTerminal size={15} /> ターミナル
+                  <SquareTerminal size={14} /> ターミナル
                 </button>
                 {p.extraPanel && (
                   <button
@@ -917,8 +1397,8 @@ export function FileBrowser(p: Props): React.JSX.Element {
               <CollapseButton disabled={!canCollapse} onClick={() => collapse('panel')} />
             </div>
             <div className={`panel-body ${panel === 'preview' ? '' : 'hidden'}`}>
-              {p.selected ? (
-                p.renderPreview(p.selected)
+              {st.selected ? (
+                p.renderPreview(st.selected)
               ) : (
                 <div className="preview-empty">
                   {p.emptyIcon}
@@ -935,7 +1415,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
             {termMounted && (
               <div className={`panel-body ${panel === 'terminal' ? '' : 'hidden'}`}>
                 <TerminalPanel
-                  cwd={p.currentDir}
+                  cwd={currentDir}
                   visible={panel === 'terminal'}
                   inject={terminalInject}
                   handleRef={termHandle}
@@ -945,7 +1425,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
             {gitMounted && (
               <div className={`panel-body ${panel === 'git' ? '' : 'hidden'}`}>
                 <GitPanel
-                  dir={p.currentDir}
+                  dir={currentDir}
                   active={panel === 'git'}
                   backLabel={
                     backPanel === 'terminal'
@@ -955,7 +1435,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
                         : 'プレビュー'
                   }
                   onBack={() => setPanel(backPanel)}
-                  onChanged={p.onRefresh}
+                  onChanged={refresh}
                   terminal={{
                     ensure: ensureTerminal,
                     show: () => {
@@ -980,12 +1460,12 @@ export function FileBrowser(p: Props): React.JSX.Element {
           onClose={() => setMenu(null)}
         />
       )}
-      {organizing && p.currentDir && (
+      {organizing && currentDir && (
         <OrganizeModal
-          startDir={p.currentDir}
+          startDir={currentDir}
           rootDir={p.rootDir}
           onClose={() => setOrganizing(false)}
-          onApplied={p.onRefresh}
+          onApplied={refresh}
         />
       )}
       {moving && p.rootDir && (
@@ -997,7 +1477,10 @@ export function FileBrowser(p: Props): React.JSX.Element {
           onMove={(dest) => {
             const items = moving
             setMoving(null)
-            moveTo(items, dest)
+            moveTo(
+              items.map((i) => i.path),
+              dest
+            )
           }}
         />
       )}

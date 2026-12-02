@@ -169,3 +169,28 @@ export interface OrganizeResult {
   renamed: { from: string; to: string }[]
   errors: { path: string; message: string }[]
 }
+
+/** 鍵・証明書・署名の 1 つのかたまり */
+export interface KeyBlock {
+  /** 表示用の種類 (例: PGP 公開鍵) */
+  kind: string
+  /** BEGIN の後の名前 */
+  label: string
+  fields: Record<string, string>
+  /** 中のパケット (PGP の主鍵・副鍵・ユーザー ID など) */
+  sub: Record<string, string>[]
+  /** 秘密鍵 (中身は返さない) */
+  secret: boolean
+  /** 証明書の期限切れ */
+  expired?: boolean
+}
+
+export interface KeyFileInfo {
+  blocks: KeyBlock[]
+  hasSecret: boolean
+}
+
+export interface ClipboardFiles {
+  paths: string[]
+  cut: boolean
+}

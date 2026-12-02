@@ -1,4 +1,11 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type {
+  AiIndexStatus,
+  AiOrganizeGroup,
+  AiProgress,
+  AiSearchHit,
+  AiSettings
+} from '../shared/ai'
 import type { Api } from '../shared/api'
 import type {
   GitBranches,
@@ -18,6 +25,8 @@ import type {
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from '../shared/pdf'
 import type {
   ArchiveListing,
+  ClipboardFiles,
+  KeyFileInfo,
   CreateOptions,
   DocxPreview,
   FsEntry,
@@ -45,6 +54,7 @@ const api: Api = {
 
   listDir: (dir: string) => call<FsEntry[]>('fs:list', dir),
   organize: (plan: OrganizePlan) => call<OrganizeResult>('fs:organize', plan),
+  savePngCopy: (src: string, png: Uint8Array) => call<string>('fs:savePngCopy', src, png),
   scanDir: (dir: string) => call<ScanResult>('fs:scan', dir),
   readBytes: (p: string, limit?: number) => call<Uint8Array>('fs:readBytes', p, limit),
   exists: (p: string) => call<boolean>('fs:exists', p),
@@ -66,6 +76,37 @@ const api: Api = {
   extract: (p: string) => call<string>('fs:extract', p),
   compress: (paths: string[]) => call<string>('fs:compress', paths),
   listArchive: (p: string) => call<ArchiveListing>('fs:listArchive', p),
+  copy: (paths: string[], dest: string) => call<string[]>('fs:copy', paths, dest),
+  movePairs: (pairs: { from: string; to: string }[]) => call<string[]>('fs:movePairs', pairs),
+  keyInfo: (p: string) => call<KeyFileInfo>('fs:keyInfo', p),
+  readClipboardFiles: () => call<ClipboardFiles>('clip:readFiles'),
+  writeClipboardFiles: (paths: string[], cut: boolean) => call<void>('clip:writeFiles', paths, cut),
+  watchDir: (id: string, dir: string, recursive: boolean) =>
+    ipcRenderer.send('fs:watch', id, dir, recursive),
+  unwatchDir: (id: string) => ipcRenderer.send('fs:unwatch', id),
+  onDirChanged: (cb: (id: string) => void) => {
+    const l = (_: unknown, id: string): void => cb(id)
+    ipcRenderer.on('fs:changed', l)
+    return () => ipcRenderer.removeListener('fs:changed', l)
+  },
+  startDrag: (paths: string[]) => ipcRenderer.send('drag:start', paths),
+  pathForFile: (file: File) => webUtils.getPathForFile(file),
+  ai: {
+    loadSettings: () => call<AiSettings>('ai:loadSettings'),
+    saveSettings: (s: AiSettings) => call<AiSettings>('ai:saveSettings', s),
+    models: (s: AiSettings) => call<string[]>('ai:models', s),
+    status: (root: string) => call<AiIndexStatus>('ai:status', root),
+    index: (root: string, job: string) => call<AiIndexStatus>('ai:index', root, job),
+    search: (root: string, q: string) => call<AiSearchHit[]>('ai:search', root, q),
+    summarize: (paths: string[], job: string) => call<string>('ai:summarize', paths, job),
+    organize: (dir: string, job: string) => call<AiOrganizeGroup[]>('ai:organize', dir, job),
+    cancel: (job: string) => ipcRenderer.send('ai:cancel', job),
+    onProgress: (cb: (p: AiProgress) => void) => {
+      const l = (_: unknown, p: AiProgress): void => cb(p)
+      ipcRenderer.on('ai:progress', l)
+      return () => ipcRenderer.removeListener('ai:progress', l)
+    }
+  },
   loadCommands: () => call<SavedCommand[]>('commands:load'),
   saveCommands: (list: SavedCommand[]) => call<SavedCommand[]>('commands:save', list),
   git: {

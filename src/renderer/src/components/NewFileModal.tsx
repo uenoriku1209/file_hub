@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { CreateOptions } from '../../../shared/types'
 import { basename, errorMessage } from '../lib/format'
+import { NumberField } from './NumberField'
 
 type Kind = CreateOptions['kind']
 
@@ -46,12 +47,14 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
   // Word
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
-  const [pageCount, setPageCount] = useState(1)
+  const [pageCount, setPageCount] = useState<number | null>(null)
   const [wordPlacement, setWordPlacement] = useState<'first' | 'perPage'>('first')
-  const [imageMaxWidth, setImageMaxWidth] = useState(500)
+  const [imageMaxWidth, setImageMaxWidth] = useState<number | null>(null)
 
   // Excel
   const [sheets, setSheets] = useState<string[]>(['Sheet1'])
+  /** シート数の欄に入力された数 (空なら null。今の枚数を薄く表示する) */
+  const [sheetCount, setSheetCount] = useState<number | null>(null)
   const [headers, setHeaders] = useState('')
   const [freezeHeader, setFreezeHeader] = useState(true)
   const [imageSheet, setImageSheet] = useState(0)
@@ -59,6 +62,7 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
   // PowerPoint
   const [layout, setLayout] = useState<'16x9' | '4x3'>('16x9')
   const [slides, setSlides] = useState<string[]>(['タイトル', ''])
+  const [slideCount, setSlideCount] = useState<number | null>(null)
   const [pptPlacement, setPptPlacement] = useState<'perSlide' | 'newSlides'>('perSlide')
 
   useEffect(() => {
@@ -69,6 +73,14 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
     }
     setFileName((n) => (Object.values(defaults).includes(n) ? defaults[kind] : n))
   }, [kind])
+
+  // 「＋」「ゴミ箱」ボタンで枚数が変わったら、入力欄は空に戻して今の枚数を薄く見せる
+  useEffect(() => {
+    setSheetCount((c) => (c !== null && c !== sheets.length ? null : c))
+  }, [sheets.length])
+  useEffect(() => {
+    setSlideCount((c) => (c !== null && c !== slides.length ? null : c))
+  }, [slides.length])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -108,10 +120,10 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
         fileName,
         title,
         body,
-        pageCount,
+        pageCount: Math.max(1, pageCount ?? 1),
         images,
         imagePlacement: wordPlacement,
-        imageMaxWidth
+        imageMaxWidth: Math.max(50, imageMaxWidth ?? 500)
       }
     } else if (kind === 'excel') {
       opts = {
@@ -210,13 +222,12 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
               <div className="field-row">
                 <div className="field">
                   <label>ページ数</label>
-                  <input
-                    className="input"
-                    type="number"
+                  <NumberField
+                    value={pageCount}
+                    fallback={1}
                     min={1}
                     max={200}
-                    value={pageCount}
-                    onChange={(e) => setPageCount(Number(e.target.value))}
+                    onChange={setPageCount}
                   />
                 </div>
                 <div className="field">
@@ -232,13 +243,12 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
                 </div>
                 <div className="field">
                   <label>画像の最大幅 (px)</label>
-                  <input
-                    className="input"
-                    type="number"
+                  <NumberField
+                    value={imageMaxWidth}
+                    fallback={500}
                     min={50}
                     max={600}
-                    value={imageMaxWidth}
-                    onChange={(e) => setImageMaxWidth(Number(e.target.value))}
+                    onChange={setImageMaxWidth}
                   />
                 </div>
               </div>
@@ -250,15 +260,15 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
               <div className="field-row">
                 <div className="field narrow">
                   <label>シート数</label>
-                  <input
-                    className="input"
-                    type="number"
+                  <NumberField
+                    value={sheetCount}
+                    fallback={sheets.length}
                     min={1}
                     max={100}
-                    value={sheets.length}
-                    onChange={(e) =>
-                      setSheets((s) => resize(s, Number(e.target.value), (i) => `Sheet${i + 1}`))
-                    }
+                    onChange={(n) => {
+                      setSheetCount(n)
+                      if (n) setSheets((s) => resize(s, n, (i) => `Sheet${i + 1}`))
+                    }}
                   />
                 </div>
                 <div className="field">
@@ -336,13 +346,15 @@ export function NewFileModal({ dir, onClose, onCreated }: Props): React.JSX.Elem
               <div className="field-row">
                 <div className="field narrow">
                   <label>スライド数</label>
-                  <input
-                    className="input"
-                    type="number"
+                  <NumberField
+                    value={slideCount}
+                    fallback={slides.length}
                     min={1}
                     max={100}
-                    value={slides.length}
-                    onChange={(e) => setSlides((s) => resize(s, Number(e.target.value), () => ''))}
+                    onChange={(n) => {
+                      setSlideCount(n)
+                      if (n) setSlides((s) => resize(s, n, () => ''))
+                    }}
                   />
                 </div>
                 <div className="field">

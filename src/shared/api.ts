@@ -1,5 +1,7 @@
 import type {
   ArchiveListing,
+  ClipboardFiles,
+  KeyFileInfo,
   CreateOptions,
   DocxPreview,
   FsEntry,
@@ -19,6 +21,7 @@ import type {
   ProjectOptions,
   UvInstallMethod
 } from './devenv'
+import type { AiIndexStatus, AiOrganizeGroup, AiProgress, AiSearchHit, AiSettings } from './ai'
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from './pdf'
 
 /** プリロードからレンダラーに公開する API */
@@ -29,6 +32,8 @@ export interface Api {
   listDir(dir: string): Promise<FsEntry[]>
   /** 一括整理の計画を実行する */
   organize(plan: OrganizePlan): Promise<OrganizeResult>
+  /** 画像の PNG 版を元のファイルの隣に保存して、そのパスを返す */
+  savePngCopy(src: string, png: Uint8Array): Promise<string>
   scanDir(dir: string): Promise<ScanResult>
   readBytes(p: string, limit?: number): Promise<Uint8Array>
   exists(p: string): Promise<boolean>
@@ -52,6 +57,35 @@ export interface Api {
   /** zip に圧縮して、作った zip のパスを返す */
   compress(paths: string[]): Promise<string>
   listArchive(p: string): Promise<ArchiveListing>
+  /** dest フォルダへコピーして、コピー先のパスを返す */
+  copy(paths: string[], dest: string): Promise<string[]>
+  /** 1 つずつ指定した場所へ移動する (元に戻す用) */
+  movePairs(pairs: { from: string; to: string }[]): Promise<string[]>
+  /** 鍵・証明書・署名ファイルの中身 */
+  keyInfo(p: string): Promise<KeyFileInfo>
+  /** OS のクリップボードのファイル */
+  readClipboardFiles(): Promise<ClipboardFiles>
+  writeClipboardFiles(paths: string[], cut: boolean): Promise<void>
+  /** フォルダの変更を監視する (変わると onDirChanged に id が届く) */
+  watchDir(id: string, dir: string, recursive: boolean): void
+  unwatchDir(id: string): void
+  onDirChanged(cb: (id: string) => void): () => void
+  /** アプリの外へファイルをドラッグする */
+  startDrag(paths: string[]): void
+  /** ドロップされたファイルのパス */
+  pathForFile(file: File): string
+  ai: {
+    loadSettings(): Promise<AiSettings>
+    saveSettings(s: AiSettings): Promise<AiSettings>
+    models(s: AiSettings): Promise<string[]>
+    status(root: string): Promise<AiIndexStatus>
+    index(root: string, job: string): Promise<AiIndexStatus>
+    search(root: string, query: string): Promise<AiSearchHit[]>
+    summarize(paths: string[], job: string): Promise<string>
+    organize(dir: string, job: string): Promise<AiOrganizeGroup[]>
+    cancel(job: string): void
+    onProgress(cb: (p: AiProgress) => void): () => void
+  }
   loadCommands(): Promise<SavedCommand[]>
   saveCommands(list: SavedCommand[]): Promise<SavedCommand[]>
   git: {

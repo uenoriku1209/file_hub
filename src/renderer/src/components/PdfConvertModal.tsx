@@ -39,18 +39,23 @@ function stem(name: string): string {
   return i > 0 ? name.slice(0, i) : name
 }
 
-export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JSX.Element {
+export function PdfConvertModal({ files: all, onClose, onFinished }: Props): React.JSX.Element {
+  /** 変換するファイル (チェックを付けたもの)。最初は全部 */
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(all.map((f) => f.path)))
+  const [phase, setPhase] = useState<'setup' | 'running' | 'done'>('setup')
+  // 変換を始めたら、チェックを付けたものだけを扱う
+  const [files, setFiles] = useState<FsEntry[]>(all)
+  const shown = phase === 'setup' ? all : files
   const [location, setLocation] = useState<Location>('same')
   const [customDir, setCustomDir] = useState('')
   const [overwrite, setOverwrite] = useState(false)
   const [engine, setEngine] = useState<PdfEngine>('auto')
-  const [openAfter, setOpenAfter] = useState(files.length === 1)
+  const [openAfter, setOpenAfter] = useState(all.length === 1)
   const [engines, setEngines] = useState<PdfEngines | null>(null)
-  const [phase, setPhase] = useState<'setup' | 'running' | 'done'>('setup')
-  const [statuses, setStatuses] = useState<Status[]>(() => files.map(() => ({ state: 'waiting' })))
+  const [statuses, setStatuses] = useState<Status[]>(() => all.map(() => ({ state: 'waiting' })))
   const cancelRef = useRef(false)
 
-  const hasOfficeDocs = files.some((f) => ['word', 'excel', 'ppt'].includes(pdfKindOf(f.ext) ?? ''))
+  const hasOfficeDocs = all.some((f) => ['word', 'excel', 'ppt'].includes(pdfKindOf(f.ext) ?? ''))
 
   useEffect(() => {
     window.api
@@ -61,9 +66,9 @@ export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JS
 
   // 画面を開いた時点で、変換に使う Office を裏で起動しておく (1 件目を速くするため)
   useEffect(() => {
-    const kinds = [...new Set(files.map((f) => pdfKindOf(f.ext)).filter((k) => k !== null))]
+    const kinds = [...new Set(all.map((f) => pdfKindOf(f.ext)).filter((k) => k !== null))]
     window.api.warmUpPdf(kinds).catch(() => {})
-  }, [files])
+  }, [all])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -85,6 +90,10 @@ export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JS
 
   const start = async (): Promise<void> => {
     if (location === 'custom' && !customDir) return
+    const files = all.filter((f) => picked.has(f.path))
+    if (files.length === 0) return
+    setFiles(files)
+    setStatuses(files.map(() => ({ state: 'waiting' })))
     cancelRef.current = false
     setPhase('running')
     let okCount = 0
@@ -145,7 +154,7 @@ export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JS
     >
       <div className="modal">
         <div className="modal-head">
-          <h2>{files.length === 1 ? 'PDF に変換' : `${files.length} 件を PDF に一括変換`}</h2>
+          <h2>{all.length === 1 ? 'PDF に変換' : `PDF に一括変換`}</h2>
           <button className="btn-icon small" onClick={onClose} disabled={phase === 'running'}>
             <X size={16} />
           </button>
@@ -234,11 +243,48 @@ export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JS
             </>
           )}
 
+          {phase === 'setup' && all.length > 1 && (
+            <div className="convert-pick">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={picked.size === all.length}
+                  ref={(el) => {
+                    if (el) el.indeterminate = picked.size > 0 && picked.size < all.length
+                  }}
+                  onChange={(e) =>
+                    setPicked(e.target.checked ? new Set(all.map((f) => f.path)) : new Set())
+                  }
+                />
+                すべて選ぶ
+              </label>
+              <span className="muted">
+                {picked.size} / {all.length} 件を変換
+              </span>
+            </div>
+          )}
           <div className="convert-list">
-            {files.map((f, i) => {
-              const s = statuses[i]
+            {shown.map((f, i) => {
+              const s: Status = phase === 'setup' ? { state: 'waiting' } : statuses[i]
+              const on = picked.has(f.path)
               return (
-                <div key={f.path} className={`convert-item ${s.state}`}>
+                <div
+                  key={f.path}
+                  className={`convert-item ${s.state} ${phase === 'setup' && !on ? 'off' : ''}`}
+                >
+                  {phase === 'setup' && all.length > 1 && (
+                    <input
+                      type="checkbox"
+                      className="convert-check"
+                      checked={on}
+                      onChange={(e) => {
+                        const next = new Set(picked)
+                        if (e.target.checked) next.add(f.path)
+                        else next.delete(f.path)
+                        setPicked(next)
+                      }}
+                    />
+                  )}
                   <span className="convert-status">
                     {s.state === 'waiting' && <Clock size={16} />}
                     {s.state === 'running' && <Loader2 size={16} className="spin" />}
@@ -288,7 +334,7 @@ export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JS
         <div className="modal-foot">
           {phase === 'setup' && (
             <>
-              {files.length === 1 && (
+              {all.length === 1 && (
                 <label className="check">
                   <input
                     type="checkbox"
@@ -305,9 +351,10 @@ export function PdfConvertModal({ files, onClose, onFinished }: Props): React.JS
               <button
                 className="btn btn-primary"
                 onClick={start}
-                disabled={location === 'custom' && !customDir}
+                disabled={(location === 'custom' && !customDir) || picked.size === 0}
               >
-                <FileOutput size={16} /> 変換する
+                <FileOutput size={16} />{' '}
+                {all.length > 1 ? `${picked.size} 件を変換する` : '変換する'}
               </button>
             </>
           )}

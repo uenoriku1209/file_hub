@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain, shell, BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, shell, BrowserWindow, nativeImage } from 'electron'
 import { promises as fs } from 'fs'
 import { join, normalize, sep } from 'path'
 import { listDir, scanDir, readBytes, createFolder } from './fileOps'
@@ -21,10 +21,13 @@ import { previewDocx, previewXlsx, previewPptx } from './previews'
 import { createFile } from './creators'
 import { openInVSCode } from './vscode'
 import {
+  savePngCopy,
   compressPaths,
   extractArchive,
   listArchive,
   movePaths,
+  copyPaths,
+  movePairs,
   renamePath,
   trashPaths
 } from './fileManage'
@@ -37,6 +40,22 @@ import {
   killSession
 } from './terminal'
 import { applyOrganize } from './organize'
+import { readClipboardFiles, writeClipboardFiles } from './clipboardFiles'
+import { watchDir, unwatchDir } from './watch'
+import { inspectKeyFile } from './keyInfo'
+import {
+  aiOrganize,
+  aiSearch,
+  aiSummarize,
+  buildIndex,
+  cancelAiJob,
+  indexStatus,
+  listAiModels,
+  loadAiSettings,
+  saveAiSettings
+} from './ai'
+import type { AiProgress, AiSettings } from '../shared/ai'
+import icon from '../../resources/icon.png?asset'
 import {
   cancelJob,
   createProject,
@@ -92,6 +111,7 @@ export function registerIpc(): void {
 
   handle('fs:list', (_e, dir: string) => listDir(dir))
   handle('fs:organize', (_e, plan: OrganizePlan) => applyOrganize(plan))
+  handle('fs:savePngCopy', (_e, src: string, png: Uint8Array) => savePngCopy(src, png))
   handle('fs:scan', (_e, dir: string) => scanDir(dir))
   handle('fs:readBytes', (_e, p: string, limit?: number) => readBytes(p, limit))
   handle('fs:exists', async (_e, p: string) => {
@@ -137,6 +157,41 @@ export function registerIpc(): void {
   handle('fs:extract', (_e, p: string) => extractArchive(p))
   handle('fs:compress', (_e, paths: string[]) => compressPaths(paths))
   handle('fs:listArchive', (_e, p: string) => listArchive(p))
+  handle('fs:copy', (_e, paths: string[], dest: string) => copyPaths(paths, dest))
+  handle('fs:movePairs', (_e, pairs: { from: string; to: string }[]) => movePairs(pairs))
+  handle('fs:keyInfo', (_e, p: string) => inspectKeyFile(p))
+  handle('clip:readFiles', () => readClipboardFiles())
+  handle('clip:writeFiles', (_e, paths: string[], cut: boolean) => writeClipboardFiles(paths, cut))
+  ipcMain.on('fs:watch', (e, id: string, dir: string, recursive: boolean) =>
+    watchDir(e.sender, id, dir, recursive)
+  )
+  ipcMain.on('fs:unwatch', (e, id: string) => unwatchDir(e.sender, id))
+
+  /* ---------- アプリの外へドラッグ ---------- */
+  let dragIcon: Electron.NativeImage | null = null
+  ipcMain.on('drag:start', (e, paths: string[]) => {
+    if (!paths.length) return
+    dragIcon ??= nativeImage.createFromPath(icon).resize({ width: 32, height: 32 })
+    e.sender.startDrag({ file: paths[0], files: paths, icon: dragIcon })
+  })
+
+  /* ---------- ローカル AI ---------- */
+  const aiSend =
+    (sender: Electron.WebContents) =>
+    (p: AiProgress): void => {
+      if (!sender.isDestroyed()) sender.send('ai:progress', p)
+    }
+  handle('ai:loadSettings', () => loadAiSettings())
+  handle('ai:saveSettings', (_e, s: AiSettings) => saveAiSettings(s))
+  handle('ai:models', (_e, s: AiSettings) => listAiModels(s))
+  handle('ai:status', (_e, root: string) => indexStatus(root))
+  handle('ai:index', (e, root: string, job: string) => buildIndex(root, job, aiSend(e.sender)))
+  handle('ai:search', (_e, root: string, q: string) => aiSearch(root, q))
+  handle('ai:summarize', (e, paths: string[], job: string) =>
+    aiSummarize(paths, job, aiSend(e.sender))
+  )
+  handle('ai:organize', (e, dir: string, job: string) => aiOrganize(dir, job, aiSend(e.sender)))
+  ipcMain.on('ai:cancel', (_e, job: string) => cancelAiJob(job))
 
   /* ---------- コマンド一覧 ---------- */
   handle('commands:load', () => loadCommands())
