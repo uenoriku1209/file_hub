@@ -6,14 +6,16 @@
 import { app } from 'electron'
 import { createHash } from 'crypto'
 import { existsSync, promises as fs } from 'fs'
-import { basename, extname, join } from 'path'
+import { basename, dirname, extname, join, relative, sep } from 'path'
 import mammoth from 'mammoth'
 import JSZip from 'jszip'
 import { scanDir, listDir } from './fileOps'
+import { clusterVectors, nameClusters } from './aiCluster'
 import {
   DEFAULT_AI_SETTINGS,
   type AiIndexStatus,
   type AiOrganizeGroup,
+  type AiOrganizeOptions,
   type AiProgress,
   type AiSearchHit,
   type AiSettings
@@ -124,6 +126,14 @@ function prefix(model: string, kind: 'query' | 'doc'): string {
   const m = model.toLowerCase()
   if (m.includes('nomic')) return kind === 'query' ? 'search_query: ' : 'search_document: '
   if (m.includes('e5')) return kind === 'query' ? 'query: ' : 'passage: '
+  // Qwen3-Embedding: 検索文にだけ指示を付ける
+  if (m.includes('qwen3-embedding') || m.includes('qwen3_embedding'))
+    return kind === 'query'
+      ? 'Instruct: Given a search query, retrieve relevant files that match the query\nQuery: '
+      : ''
+  // EmbeddingGemma: 検索文と文書で決まった前置きを付ける
+  if (m.includes('embeddinggemma'))
+    return kind === 'query' ? 'task: search result | query: ' : 'title: none | text: '
   return ''
 }
 
@@ -308,6 +318,8 @@ interface Index {
   model: string
   updatedAt: number | null
   files: Record<string, IndexFile>
+  /** フォルダ (名前と中身の一覧) の Embedding。sig が変わったら作り直す */
+  dirs?: Record<string, { sig: string; vec: string }>
 }
 
 const cache = new Map<string, Index>()
@@ -394,6 +406,7 @@ export async function buildIndex(root: string, job: string, send: Send): Promise
         await saveIndex(idx)
       }
     }
+    if (!ac.signal.aborted) await indexDirs(s, idx, root, entries, job, send, ac.signal)
     send({ job, done, total: todo.length })
     idx.updatedAt = Date.now()
     await saveIndex(idx)
@@ -401,6 +414,75 @@ export async function buildIndex(root: string, job: string, send: Send): Promise
   } finally {
     jobs.delete(job)
   }
+}
+
+const trimDir = (d: string): string => d.replace(/[\\/]+$/, '')
+
+/** d から root の手前までの親フォルダ (d 自身を含む) */
+function ancestors(d: string, root: string): string[] {
+  const out: string[] = []
+  const r = trimDir(root)
+  while (d.length > r.length && d.startsWith(r)) {
+    out.push(d)
+    const up = dirname(d)
+    if (up === d) break
+    d = up
+  }
+  return out
+}
+
+/** フォルダごとに「フォルダ名 + 中のファイル名」を Embedding にする (フォルダの検索用) */
+async function indexDirs(
+  s: AiSettings,
+  idx: Index,
+  root: string,
+  entries: { path: string; name: string }[],
+  job: string,
+  send: Send,
+  signal: AbortSignal
+): Promise<void> {
+  const children = new Map<string, Set<string>>()
+  for (const e of entries) {
+    let child = e.name
+    for (const d of ancestors(dirname(e.path), root)) {
+      let set = children.get(d)
+      if (!set) children.set(d, (set = new Set()))
+      set.add(child)
+      child = basename(d) + '/'
+    }
+  }
+  const dirs = [...children.keys()].slice(0, 3000)
+  const texts = dirs.map((d) => {
+    const names = [...children.get(d)!].slice(0, 40).join('、')
+    return `フォルダ: ${relative(root, d).split(sep).join('/')}\n中のファイル: ${names}`
+  })
+  const sigs = texts.map((t) => createHash('sha1').update(t).digest('hex').slice(0, 16))
+  const old = idx.dirs ?? {}
+  const next: NonNullable<Index['dirs']> = {}
+  const todo: number[] = []
+  dirs.forEach((d, i) => {
+    if (old[d]?.sig === sigs[i]) next[d] = old[d]
+    else todo.push(i)
+  })
+  for (let i = 0; i < todo.length; i += 16) {
+    if (signal.aborted) return
+    send({ job, done: i, total: todo.length, current: 'フォルダの索引' })
+    const batch = todo.slice(i, i + 16)
+    const vecs = await embed(
+      s,
+      batch.map((k) => texts[k]),
+      'doc',
+      signal
+    )
+    batch.forEach((k, j) => (next[dirs[k]] = { sig: sigs[k], vec: toB64(normalize(vecs[j])) }))
+  }
+  idx.dirs = next
+}
+
+function dotOf(a: Float32Array, b: Float32Array): number {
+  let d = 0
+  for (let i = 0; i < a.length; i++) d += a[i] * b[i]
+  return d
 }
 
 /** 言葉に関係するファイルを探す (意味の近さ + ファイル名の一致) */
@@ -430,16 +512,91 @@ export async function aiSearch(root: string, query: string, limit = 20): Promise
     const textHit = words.some((w) => snippet.toLowerCase().includes(w)) ? 0.04 : 0
     if (best > -1)
       hits.push({
+        kind: 'file',
         path,
         name,
         score: best + bonus + textHit,
         snippet: snippet.replace(/^ファイル名: .*\n/, '').slice(0, 220)
       })
   }
-  return hits
-    .filter((h) => existsSync(h.path))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
+  const files = hits.filter((h) => existsSync(h.path)).sort((a, b) => b.score - a.score)
+  return [...searchDirs(idx, root, q, words, files), ...files.slice(0, limit)]
+}
+
+/**
+ * 関係するフォルダ。フォルダ名と中身の一覧の近さ、
+ * または中に関係の深いファイルが集まっているか で決める
+ */
+function searchDirs(
+  idx: Index,
+  root: string,
+  q: Float32Array,
+  words: string[],
+  files: AiSearchHit[],
+  limit = 6
+): AiSearchHit[] {
+  const top = files.slice(0, 50)
+  if (!top.length) return []
+  const cut = top[0].score - 0.12
+  const agg = new Map<string, { scores: number[]; names: string[] }>()
+  for (const f of top) {
+    if (f.score < cut) continue
+    for (const d of ancestors(dirname(f.path), root)) {
+      let a = agg.get(d)
+      if (!a) agg.set(d, (a = { scores: [], names: [] }))
+      a.scores.push(f.score)
+      a.names.push(f.name)
+    }
+  }
+  const out: AiSearchHit[] = []
+  const all = new Set<string>([...Object.keys(idx.dirs ?? {}), ...agg.keys()])
+  for (const d of all) {
+    const name = basename(d)
+    const lower = name.toLowerCase()
+    const nameHit = words.some((w) => lower.includes(w))
+    const dv = idx.dirs?.[d]
+    let own = -1
+    if (dv) {
+      const v = fromB64(dv.vec)
+      if (v.length === q.length) own = dotOf(v, q) + (nameHit ? 0.08 : 0)
+    }
+    const a = agg.get(d)
+    const count = a?.scores.length ?? 0
+    const mean = a
+      ? [...a.scores]
+          .sort((x, y) => y - x)
+          .slice(0, 3)
+          .reduce((n, x) => n + x, 0) / Math.min(3, count)
+      : -1
+    // 関係するファイルが 2 件以上あるか、フォルダそのものが十分に近いときだけ出す
+    const strongOwn = own >= top[0].score - 0.04 || nameHit
+    if (count < 2 && !strongOwn) continue
+    out.push({
+      kind: 'dir',
+      path: d,
+      name,
+      score: Math.max(own, mean) + 0.01 * Math.min(count, 5),
+      count,
+      snippet: a?.names.length
+        ? `関係するファイル: ${a.names.slice(0, 5).join('、')}`
+        : 'フォルダ名と中身が近い'
+    })
+  }
+  // 親と子が同じファイルで並ぶときは、子 (より絞り込まれた方) だけ残す
+  out.sort((x, y) => y.score - x.score || y.path.length - x.path.length)
+  const picked: AiSearchHit[] = []
+  for (const h of out) {
+    if (!existsSync(h.path)) continue
+    const dup = picked.some(
+      (p) =>
+        (p.path.startsWith(h.path + sep) || h.path.startsWith(p.path + sep)) &&
+        p.count === h.count &&
+        (h.count ?? 0) > 0
+    )
+    if (!dup) picked.push(h)
+    if (picked.length >= limit) break
+  }
+  return picked
 }
 
 /* ---------------- 文章の生成 (要約・整理) ---------------- */
@@ -454,6 +611,8 @@ async function chat(
   messages: Msg[],
   opts: { json?: boolean; onToken?: (t: string) => void; signal?: AbortSignal }
 ): Promise<string> {
+  if (!s.chatModel.trim())
+    throw new Error('要約用のモデルが設定されていません（設定 → AI で選べます）')
   const isOllama = s.provider === 'ollama'
   const url = isOllama
     ? `${s.endpoint.replace(/\/+$/, '')}/api/chat`
@@ -547,7 +706,13 @@ export async function aiSummarize(paths: string[], job: string, send: Send): Pro
 }
 
 /** フォルダ内のファイルの分け方を提案する */
-export async function aiOrganize(dir: string, job: string, send: Send): Promise<AiOrganizeGroup[]> {
+export async function aiOrganize(
+  dir: string,
+  job: string,
+  send: Send,
+  opts: AiOrganizeOptions = { method: 'embed', granularity: 'normal' }
+): Promise<AiOrganizeGroup[]> {
+  if (opts.method === 'embed') return organizeByEmbedding(dir, job, send, opts)
   const s = await settings()
   const ac = new AbortController()
   jobs.set(job, ac)
@@ -596,6 +761,74 @@ export async function aiOrganize(dir: string, job: string, send: Send): Promise<
       if (list.length) groups.push({ folder, reason: String(g.reason ?? ''), files: list })
     }
     return groups
+  } finally {
+    jobs.delete(job)
+  }
+}
+
+/**
+ * Embedding の近さだけでファイルをまとめる (チャットモデルを使わない)。
+ * 索引があればそのベクトルを使い回し、なければ名前と冒頭の文章から作る
+ */
+async function organizeByEmbedding(
+  dir: string,
+  job: string,
+  send: Send,
+  opts: AiOrganizeOptions
+): Promise<AiOrganizeGroup[]> {
+  const s = await settings()
+  const ac = new AbortController()
+  jobs.set(job, ac)
+  try {
+    const files = (await listDir(dir)).filter((e) => !e.isDir).slice(0, 300)
+    if (files.length < 3) throw new Error('整理するファイルが少なすぎます (3 件以上必要です)')
+    const idx = opts.root ? await loadIndex(opts.root, s.embedModel) : null
+    const vecs: (Float32Array | null)[] = files.map(() => null)
+    const texts: string[] = files.map(() => '')
+    const todo: number[] = []
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]
+      const hit = idx?.files[f.path]
+      if (hit && hit.mtime === f.mtime && hit.size === f.size && hit.chunks.length) {
+        // 索引のかたまりの平均を、そのファイルのベクトルにする
+        const first = fromB64(hit.chunks[0].vec)
+        const sum = new Float32Array(first.length)
+        for (const c of hit.chunks) {
+          const v = fromB64(c.vec)
+          if (v.length === sum.length) for (let k = 0; k < v.length; k++) sum[k] += v[k]
+        }
+        vecs[i] = normalize(Array.from(sum))
+        texts[i] = hit.chunks
+          .slice(0, 3)
+          .map((c) => c.text.replace(/^ファイル名: .*\n/, ''))
+          .join('\n')
+          .slice(0, 2000)
+      } else todo.push(i)
+    }
+    for (let n = 0; n < todo.length; n++) {
+      if (ac.signal.aborted) throw new Error('中止しました')
+      const f = files[todo[n]]
+      send({ job, done: n, total: todo.length, current: f.name })
+      if (isIndexable(f.name) && f.size < 30 * 1024 * 1024)
+        texts[todo[n]] = (await extractText(f.path, 2000).catch(() => '')).trim()
+    }
+    for (let i = 0; i < todo.length; i += 16) {
+      if (ac.signal.aborted) throw new Error('中止しました')
+      const batch = todo.slice(i, i + 16)
+      send({ job, done: i, total: todo.length, current: 'ベクトルを計算中' })
+      const out = await embed(
+        s,
+        batch.map((k) => `ファイル名: ${files[k].name}\n${texts[k].slice(0, 1200)}`),
+        'doc',
+        ac.signal
+      )
+      batch.forEach((k, j) => (vecs[k] = normalize(out[j])))
+    }
+    const clusters = clusterVectors(vecs as Float32Array[], opts.granularity)
+    return nameClusters(
+      clusters,
+      files.map((f, i) => ({ name: f.name, text: texts[i] }))
+    )
   } finally {
     jobs.delete(job)
   }

@@ -418,12 +418,12 @@ function AiSection(): React.JSX.Element {
         </div>
         <div className="field-row">
           <div className="field">
-            <label>要約・整理に使うモデル</label>
+            <label>要約に使うモデル（空欄なら要約なし）</label>
             <input
               className="input"
               list="ai-models"
               value={s.chatModel}
-              placeholder="qwen2.5:7b"
+              placeholder="なし（検索・整理は Embedding だけで動きます）"
               onChange={(e) => set({ chatModel: e.target.value })}
             />
             {missing(s.chatModel) && (

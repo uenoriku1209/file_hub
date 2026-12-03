@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AiIndexStatus,
   AiOrganizeGroup,
+  AiOrganizeOptions,
   AiProgress,
   AiSearchHit,
   AiSettings
@@ -99,7 +100,8 @@ const api: Api = {
     index: (root: string, job: string) => call<AiIndexStatus>('ai:index', root, job),
     search: (root: string, q: string) => call<AiSearchHit[]>('ai:search', root, q),
     summarize: (paths: string[], job: string) => call<string>('ai:summarize', paths, job),
-    organize: (dir: string, job: string) => call<AiOrganizeGroup[]>('ai:organize', dir, job),
+    organize: (dir: string, job: string, opts?: AiOrganizeOptions) =>
+      call<AiOrganizeGroup[]>('ai:organize', dir, job, opts),
     cancel: (job: string) => ipcRenderer.send('ai:cancel', job),
     onProgress: (cb: (p: AiProgress) => void) => {
       const l = (_: unknown, p: AiProgress): void => cb(p)

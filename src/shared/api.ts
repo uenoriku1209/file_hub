@@ -21,7 +21,14 @@ import type {
   ProjectOptions,
   UvInstallMethod
 } from './devenv'
-import type { AiIndexStatus, AiOrganizeGroup, AiProgress, AiSearchHit, AiSettings } from './ai'
+import type {
+  AiIndexStatus,
+  AiOrganizeGroup,
+  AiOrganizeOptions,
+  AiProgress,
+  AiSearchHit,
+  AiSettings
+} from './ai'
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from './pdf'
 
 /** プリロードからレンダラーに公開する API */
@@ -82,7 +89,7 @@ export interface Api {
     index(root: string, job: string): Promise<AiIndexStatus>
     search(root: string, query: string): Promise<AiSearchHit[]>
     summarize(paths: string[], job: string): Promise<string>
-    organize(dir: string, job: string): Promise<AiOrganizeGroup[]>
+    organize(dir: string, job: string, opts?: AiOrganizeOptions): Promise<AiOrganizeGroup[]>
     cancel(job: string): void
     onProgress(cb: (p: AiProgress) => void): () => void
   }

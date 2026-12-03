@@ -54,7 +54,7 @@ import {
   loadAiSettings,
   saveAiSettings
 } from './ai'
-import type { AiProgress, AiSettings } from '../shared/ai'
+import type { AiOrganizeOptions, AiProgress, AiSettings } from '../shared/ai'
 import icon from '../../resources/icon.png?asset'
 import {
   cancelJob,
@@ -190,7 +190,9 @@ export function registerIpc(): void {
   handle('ai:summarize', (e, paths: string[], job: string) =>
     aiSummarize(paths, job, aiSend(e.sender))
   )
-  handle('ai:organize', (e, dir: string, job: string) => aiOrganize(dir, job, aiSend(e.sender)))
+  handle('ai:organize', (e, dir: string, job: string, opts?: AiOrganizeOptions) =>
+    aiOrganize(dir, job, aiSend(e.sender), opts)
+  )
   ipcMain.on('ai:cancel', (_e, job: string) => cancelAiJob(job))
 
   /* ---------- コマンド一覧 ---------- */

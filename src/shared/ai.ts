@@ -6,7 +6,7 @@ export interface AiSettings {
   provider: AiProvider
   /** 例: http://localhost:11434 (Ollama) / http://localhost:1234/v1 (LM Studio) */
   endpoint: string
-  /** 要約・整理に使うモデル */
+  /** 要約 (と AI による整理) に使うモデル。空なら要約は使わない */
   chatModel: string
   /** 検索 (Embedding) に使うモデル */
   embedModel: string
@@ -19,7 +19,7 @@ export interface AiSettings {
 export const DEFAULT_AI_SETTINGS: AiSettings = {
   provider: 'ollama',
   endpoint: 'http://localhost:11434',
-  chatModel: 'qwen2.5:7b',
+  chatModel: '',
   embedModel: 'bge-m3',
   apiKey: '',
   allowRemote: false
@@ -47,14 +47,30 @@ export interface AiProgress {
 }
 
 export interface AiSearchHit {
+  /** file: ファイル / dir: 関係するファイルがまとまっているフォルダ */
+  kind: 'file' | 'dir'
   path: string
   name: string
   score: number
   snippet: string
+  /** フォルダのとき: 中で関係のあったファイルの数 */
+  count?: number
 }
 
 export interface AiOrganizeGroup {
   folder: string
   reason: string
   files: string[]
+}
+
+/** 整理の方法。embed: Embedding の近さでまとめる (チャットモデル不要) / chat: チャットモデルに考えてもらう */
+export type AiOrganizeMethod = 'embed' | 'chat'
+/** embed のときのまとめ方の細かさ */
+export type AiOrganizeGranularity = 'coarse' | 'normal' | 'fine'
+
+export interface AiOrganizeOptions {
+  method: AiOrganizeMethod
+  granularity: AiOrganizeGranularity
+  /** 索引を探す場所 (作ってあれば索引のベクトルを使い回す) */
+  root?: string
 }

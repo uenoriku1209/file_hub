@@ -12,10 +12,17 @@ import {
   Database,
   Square,
   ShieldCheck,
-  Check
+  Check,
+  Folder
 } from 'lucide-react'
 import type { FsEntry } from '../../../shared/types'
-import type { AiIndexStatus, AiOrganizeGroup, AiSearchHit } from '../../../shared/ai'
+import type {
+  AiIndexStatus,
+  AiOrganizeGranularity,
+  AiOrganizeGroup,
+  AiOrganizeMethod,
+  AiSearchHit
+} from '../../../shared/ai'
 import { basename, errorMessage, formatDate } from '../lib/format'
 import { useToast } from '../lib/toast'
 
@@ -27,6 +34,7 @@ interface Props {
   selection: FsEntry[]
   onClose: () => void
   onOpenFile: (path: string) => void
+  onOpenDir: (path: string) => void
   onChanged: () => void
 }
 
@@ -34,7 +42,10 @@ const newJob = (): string => Math.random().toString(36).slice(2)
 
 export function AiPanel(p: Props): React.JSX.Element {
   const toast = useToast()
-  const [tab, setTab] = useState<Tab>(p.selection.length ? 'summary' : 'search')
+  const [tabPick, setTab] = useState<Tab>(p.selection.length ? 'summary' : 'search')
+  /** 要約用のモデルがあるか (なければ要約タブを出さない) */
+  const [hasChat, setHasChat] = useState(false)
+  const tab: Tab = tabPick === 'summary' && !hasChat ? 'search' : tabPick
   const [status, setStatus] = useState<AiIndexStatus | null>(null)
   const [indexing, setIndexing] = useState<{
     job: string
@@ -52,9 +63,10 @@ export function AiPanel(p: Props): React.JSX.Element {
       .catch(() => {})
     window.api.ai
       .loadSettings()
-      .then((s) =>
+      .then((s) => {
         setLocal(/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(s.endpoint))
-      )
+        setHasChat(!!s.chatModel.trim())
+      })
       .catch(() => {})
   }, [p.rootDir])
 
@@ -147,18 +159,29 @@ export function AiPanel(p: Props): React.JSX.Element {
           <button className={tab === 'search' ? 'on' : ''} onClick={() => setTab('search')}>
             <Search size={13} /> 関連ファイルを探す
           </button>
-          <button className={tab === 'summary' ? 'on' : ''} onClick={() => setTab('summary')}>
-            <FileText size={13} /> 要約
-          </button>
+          {hasChat && (
+            <button className={tab === 'summary' ? 'on' : ''} onClick={() => setTab('summary')}>
+              <FileText size={13} /> 要約
+            </button>
+          )}
           <button className={tab === 'organize' ? 'on' : ''} onClick={() => setTab('organize')}>
             <FolderTree size={13} /> 整理の提案
           </button>
         </div>
 
         <div className="ai-body">
-          {tab === 'search' && <SearchTab rootDir={p.rootDir} onOpenFile={p.onOpenFile} />}
+          {tab === 'search' && (
+            <SearchTab rootDir={p.rootDir} onOpenFile={p.onOpenFile} onOpenDir={p.onOpenDir} />
+          )}
           {tab === 'summary' && <SummaryTab selection={p.selection} />}
-          {tab === 'organize' && <OrganizeTab dir={p.currentDir} onChanged={p.onChanged} />}
+          {tab === 'organize' && (
+            <OrganizeTab
+              dir={p.currentDir}
+              rootDir={p.rootDir}
+              hasChat={hasChat}
+              onChanged={p.onChanged}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -167,10 +190,12 @@ export function AiPanel(p: Props): React.JSX.Element {
 
 function SearchTab({
   rootDir,
-  onOpenFile
+  onOpenFile,
+  onOpenDir
 }: {
   rootDir: string
   onOpenFile: (path: string) => void
+  onOpenDir: (path: string) => void
 }): React.JSX.Element {
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<AiSearchHit[] | null>(null)
@@ -206,19 +231,41 @@ function SearchTab({
       </div>
       {error && <div className="callout danger">{error}</div>}
       {hits && hits.length === 0 && <div className="empty">見つかりませんでした</div>}
+      {hits?.some((h) => h.kind === 'dir') && <div className="ai-hits-label">フォルダ</div>}
       <div className="ai-hits">
-        {hits?.map((h) => (
-          <button key={h.path} className="ai-hit" onClick={() => onOpenFile(h.path)}>
-            <div className="ai-hit-head">
-              <strong>{h.name}</strong>
-              <span className="ai-score">
-                <span style={{ width: `${Math.max(0, Math.min(1, h.score)) * 100}%` }} />
-              </span>
-            </div>
-            <div className="muted small">{rel(h.path)}</div>
-            <div className="ai-snippet">{h.snippet}</div>
-          </button>
-        ))}
+        {hits
+          ?.filter((h) => h.kind === 'dir')
+          .map((h) => (
+            <button key={h.path} className="ai-hit dir" onClick={() => onOpenDir(h.path)}>
+              <div className="ai-hit-head">
+                <Folder size={14} />
+                <strong>{h.name}</strong>
+                {!!h.count && <span className="muted small">関係するファイル {h.count} 件</span>}
+                <span className="ai-score">
+                  <span style={{ width: `${Math.max(0, Math.min(1, h.score)) * 100}%` }} />
+                </span>
+              </div>
+              <div className="muted small">{rel(h.path) || '(最上位)'}</div>
+              <div className="ai-snippet">{h.snippet}</div>
+            </button>
+          ))}
+      </div>
+      {hits?.some((h) => h.kind === 'dir') && <div className="ai-hits-label">ファイル</div>}
+      <div className="ai-hits">
+        {hits
+          ?.filter((h) => h.kind !== 'dir')
+          .map((h) => (
+            <button key={h.path} className="ai-hit" onClick={() => onOpenFile(h.path)}>
+              <div className="ai-hit-head">
+                <strong>{h.name}</strong>
+                <span className="ai-score">
+                  <span style={{ width: `${Math.max(0, Math.min(1, h.score)) * 100}%` }} />
+                </span>
+              </div>
+              <div className="muted small">{rel(h.path)}</div>
+              <div className="ai-snippet">{h.snippet}</div>
+            </button>
+          ))}
       </div>
     </>
   )
@@ -299,14 +346,27 @@ function SummaryTab({ selection }: { selection: FsEntry[] }): React.JSX.Element 
   )
 }
 
+const GRANULARITY: { id: AiOrganizeGranularity; label: string }[] = [
+  { id: 'coarse', label: '大まかに' },
+  { id: 'normal', label: '標準' },
+  { id: 'fine', label: '細かく' }
+]
+
 function OrganizeTab({
   dir,
+  rootDir,
+  hasChat,
   onChanged
 }: {
   dir: string
+  rootDir: string
+  hasChat: boolean
   onChanged: () => void
 }): React.JSX.Element {
   const toast = useToast()
+  const [methodPick, setMethod] = useState<AiOrganizeMethod>('embed')
+  const method: AiOrganizeMethod = hasChat ? methodPick : 'embed'
+  const [granularity, setGranularity] = useState<AiOrganizeGranularity>('normal')
   const [groups, setGroups] = useState<AiOrganizeGroup[] | null>(null)
   const [skip, setSkip] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<string | null>(null)
@@ -326,7 +386,11 @@ function OrganizeTab({
     setGroups(null)
     setBusy('内容を確認中…')
     try {
-      const g = await window.api.ai.organize(dir, job.current)
+      const g = await window.api.ai.organize(dir, job.current, {
+        method,
+        granularity,
+        root: rootDir
+      })
       setGroups(g)
       setSkip(new Set())
       if (!g.length) setError('まとめられそうなファイルが見つかりませんでした')
@@ -371,6 +435,39 @@ function OrganizeTab({
         <button className="btn small btn-primary" onClick={suggest} disabled={!!busy}>
           {busy ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />} 提案を作成
         </button>
+      </div>
+      <div className="ai-options">
+        {hasChat && (
+          <div className="seg small">
+            <button
+              className={method === 'embed' ? 'on' : ''}
+              onClick={() => setMethod('embed')}
+              title="内容の近さ (Embedding) だけでまとめます。速く、結果が安定します"
+            >
+              内容の近さでまとめる
+            </button>
+            <button
+              className={method === 'chat' ? 'on' : ''}
+              onClick={() => setMethod('chat')}
+              title="要約用のモデルにフォルダ分けを考えてもらいます (遅め)"
+            >
+              AI に考えてもらう
+            </button>
+          </div>
+        )}
+        {method === 'embed' && (
+          <div className="seg small" title="まとめる細かさ">
+            {GRANULARITY.map((g) => (
+              <button
+                key={g.id}
+                className={granularity === g.id ? 'on' : ''}
+                onClick={() => setGranularity(g.id)}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {busy && <div className="muted small">{busy}</div>}
       {error && <div className="callout danger">{error}</div>}

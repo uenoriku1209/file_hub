@@ -116,6 +116,11 @@ export function ActionHost({
               /* noop */
             }
           }}
+          onOpenDir={(d) => {
+            setOpen(null)
+            state.setSelected(null)
+            state.setCurrentDir(d)
+          }}
           onChanged={state.refresh}
         />
       )}

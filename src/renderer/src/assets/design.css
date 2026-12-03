@@ -1521,3 +1521,25 @@ code {
 .git-btn {
   color: var(--text);
 }
+
+/* AI: 検索結果の見出し・整理の設定 */
+.ai-hits-label {
+  margin: 10px 2px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.ai-hit.dir .ai-hit-head {
+  gap: 6px;
+  justify-content: flex-start;
+}
+.ai-hit.dir .ai-score {
+  margin-left: auto;
+}
+.ai-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 8px;
+}
