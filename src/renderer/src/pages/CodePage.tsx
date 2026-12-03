@@ -28,9 +28,6 @@ import type { ActionId } from '../lib/shortcuts'
 import type { PaneLayout } from '../lib/layout'
 
 interface Props {
-  rootDir: string | null
-  onPickRoot: () => void
-  onChangeRoot: (dir: string) => void
   state: BrowserState
   active: boolean
   action: { id: ActionId; nonce: number } | null
@@ -58,9 +55,6 @@ const textLike = (e: FsEntry): boolean =>
   !VIDEO_EXTS.includes(e.ext)
 
 export function CodePage({
-  rootDir,
-  onPickRoot,
-  onChangeRoot,
   state,
   active,
   action,
@@ -68,6 +62,8 @@ export function CodePage({
   layout,
   onLayout
 }: Props): React.JSX.Element {
+  // 左のフォルダ一覧の起点 (ホームを開いているときは null)
+  const rootDir = state.rootDir || null
   const toast = useToast()
   const [visibleFiles, setVisibleFiles] = useState<FsEntry[]>([])
   const [selection, setSelection] = useState<FsEntry[]>([])
@@ -104,9 +100,8 @@ export function CodePage({
     <>
       <FileBrowser
         title="Code"
+        page="code"
         rootDir={rootDir}
-        onPickRoot={onPickRoot}
-        onChangeRoot={onChangeRoot}
         categories={CODE_CATEGORIES}
         state={state}
         active={active}

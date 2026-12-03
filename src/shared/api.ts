@@ -7,6 +7,7 @@ import type {
   FsEntry,
   OrganizePlan,
   OrganizeResult,
+  Place,
   ScanResult,
   SheetPreview,
   ShellInfo,
@@ -42,6 +43,8 @@ export interface Api {
   /** 画像の PNG 版を元のファイルの隣に保存して、そのパスを返す */
   savePngCopy(src: string, png: Uint8Array): Promise<string>
   scanDir(dir: string): Promise<ScanResult>
+  /** よく使うフォルダとドライブ */
+  places(): Promise<Place[]>
   readBytes(p: string, limit?: number): Promise<Uint8Array>
   exists(p: string): Promise<boolean>
   previewDocx(p: string): Promise<DocxPreview>
@@ -88,6 +91,8 @@ export interface Api {
     status(root: string): Promise<AiIndexStatus>
     index(root: string, job: string): Promise<AiIndexStatus>
     search(root: string, query: string): Promise<AiSearchHit[]>
+    /** 作ってあるすべての索引から探す */
+    searchAll(query: string): Promise<AiSearchHit[]>
     summarize(paths: string[], job: string): Promise<string>
     organize(dir: string, job: string, opts?: AiOrganizeOptions): Promise<AiOrganizeGroup[]>
     cancel(job: string): void
@@ -119,6 +124,8 @@ export interface Api {
   convertToPdf(p: string, o: PdfOptions): Promise<PdfResult>
   htmlToPdf(html: string, o: PdfHtmlOptions): Promise<PdfResult>
   setTheme(mode: 'light' | 'dark'): void
+  /** タイトルバーの色 (最小化・最大化・閉じるボタンの背景と記号) */
+  setTitleBarColors(bg: string, fg: string): void
   devenv: {
     /** このパソコンで使える Node・パッケージマネージャー・uv・Python */
     detect(): Promise<DevEnv>

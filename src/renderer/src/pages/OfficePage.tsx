@@ -32,9 +32,6 @@ import type { ActionId } from '../lib/shortcuts'
 import type { PaneLayout } from '../lib/layout'
 
 interface Props {
-  rootDir: string | null
-  onPickRoot: () => void
-  onChangeRoot: (dir: string) => void
   state: BrowserState
   active: boolean
   action: { id: ActionId; nonce: number } | null
@@ -79,9 +76,6 @@ function body(e: FsEntry): React.ReactNode {
 }
 
 export function OfficePage({
-  rootDir,
-  onPickRoot,
-  onChangeRoot,
   state,
   active,
   action,
@@ -89,6 +83,8 @@ export function OfficePage({
   layout,
   onLayout
 }: Props): React.JSX.Element {
+  // 左のフォルダ一覧の起点 (ホームを開いているときは null)
+  const rootDir = state.rootDir || null
   const toast = useToast()
   const [visibleFiles, setVisibleFiles] = useState<FsEntry[]>([])
   const [selection, setSelection] = useState<FsEntry[]>([])
@@ -107,9 +103,8 @@ export function OfficePage({
     <>
       <FileBrowser
         title="Office"
+        page="office"
         rootDir={rootDir}
-        onPickRoot={onPickRoot}
-        onChangeRoot={onChangeRoot}
         categories={OFFICE_CATEGORIES}
         state={state}
         active={active}

@@ -1543,3 +1543,381 @@ code {
   gap: 8px;
   margin: 2px 0 8px;
 }
+
+/* ---------------- ウィンドウ (枠なし: タブの列がタイトルバーを兼ねる) ---------------- */
+
+.page {
+  padding-top: 4px;
+}
+.tabbar {
+  min-height: 40px;
+  /* Windows / Linux: 右上の最小化・最大化・閉じるボタンの分をあける */
+  padding-right: max(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) - 14px)
+  );
+}
+.app-drag,
+.sidebar {
+  -webkit-app-region: drag;
+}
+.app-drag button,
+.app-drag input,
+.app-drag select,
+.app-drag .ftab,
+.app-drag .seg,
+.sidebar button,
+.sidebar .nav-item,
+.sidebar .dock-item {
+  -webkit-app-region: no-drag;
+}
+/* macOS: 左上の信号機ボタンの分をあける */
+.platform-darwin .sidebar {
+  padding-top: 40px;
+}
+
+/* ---------------- ホーム ---------------- */
+
+.home {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.home-inner {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 18px 8px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.home-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 8px 0 16px;
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow:
+    var(--shadow),
+    0 0 0 1px var(--line);
+  color: var(--muted);
+}
+.home-search:focus-within {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.home-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+}
+.home-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.home-scope {
+  margin-top: -10px;
+  padding-left: 4px;
+}
+.home-results,
+.home-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  max-height: 60vh;
+  overflow: auto;
+}
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.home-row:hover,
+.home-row:focus-visible {
+  background: var(--card-2);
+  color: var(--text);
+  outline: none;
+}
+.home-row-name {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40%;
+}
+.home-row-sub {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-time {
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+  min-width: 64px;
+  text-align: right;
+}
+.badge.soft {
+  opacity: 0.55;
+}
+.home-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.home-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding-left: 2px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.recent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 10px 9px 12px;
+  background: var(--card);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px var(--line);
+  cursor: pointer;
+  min-width: 0;
+}
+.recent-card:hover,
+.recent-card:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--accent);
+  outline: none;
+}
+.recent-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.recent-head strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recent-actions {
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.recent-card:hover .recent-actions,
+.recent-actions .icon-toggle.on {
+  opacity: 1;
+}
+.recent-path,
+.recent-time {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.icon-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+  flex: none;
+}
+.icon-toggle:hover {
+  background: var(--card-2);
+  color: var(--text);
+}
+.icon-toggle.on {
+  color: #d9a21b;
+}
+.home-chips,
+.home-places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.home-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 11px;
+  background: var(--card);
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px var(--line);
+  font-weight: 600;
+  cursor: pointer;
+}
+.home-chip:hover {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.place-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--line);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.place-btn:hover {
+  color: var(--text);
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.place-btn.ghost {
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.place-btn.drive .muted {
+  font-size: 11px;
+}
+.place-sep {
+  width: 1px;
+  height: 22px;
+  align-self: center;
+  background: var(--line);
+  margin: 0 4px;
+}
+.drive-meter {
+  width: 46px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--card-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.drive-meter span {
+  display: block;
+  height: 100%;
+  background: var(--text-2);
+}
+
+/* ---------------- ★ (フォルダ欄の上) ---------------- */
+
+.fav-list {
+  padding: 0 6px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.fav-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  cursor: pointer;
+  color: var(--text-2);
+}
+.fav-row svg {
+  color: #d9a21b;
+  flex: none;
+}
+.fav-row span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fav-row:hover {
+  background: var(--card-2);
+  color: var(--text);
+}
+.fav-row.selected {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.fav-row.drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.fav-btn.on {
+  color: #d9a21b;
+}
+
+/* ---------------- キー操作の一覧 (コマンド画面) ---------------- */
+
+.commands-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.key-settings {
+  max-width: 980px;
+}
+.key-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.key-tools .search {
+  width: 220px;
+  height: 30px;
+}
+.key-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 24px;
+  padding: 4px 14px 14px;
+}
+.key-group h4 {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.key-group .shortcut-row {
+  padding: 5px 0;
+}
+.shortcut-row.fixed {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--text-2);
+}
+.shortcut-row.fixed strong {
+  font-weight: 500;
+}
+.shortcut-input.changed kbd {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.settings-note {
+  padding: 0 4px;
+}

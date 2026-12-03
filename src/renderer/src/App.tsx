@@ -14,14 +14,29 @@ import { SettingsPage } from './pages/SettingsPage'
 import { RadialMenu } from './components/RadialMenu'
 import { applyColors, parseOverrides, type ColorOverrides } from './lib/colors'
 import { ToastProvider, useToast } from './lib/toast'
-import { errorMessage } from './lib/format'
 import { store } from './lib/store'
 import { useBrowserState } from './lib/browserState'
-import { ACTIONS, MENU_SHORTCUT, comboOf, parseShortcuts, type ActionId } from './lib/shortcuts'
+import { ACTIONS, comboOf, type ActionId } from './lib/shortcuts'
+import { useKeyMap } from './lib/keymap'
 
 export type { BrowserState } from './lib/browserState'
 
 type Theme = 'light' | 'dark'
+
+/** 「rgb(1 2 3)」「#abc」などを #rrggbb に (タイトルバーの色用) */
+function toHex(css: string): string {
+  if (css.startsWith('#'))
+    return css.length === 4 ? '#' + [...css.slice(1)].map((c) => c + c).join('') : css
+  const m = css.match(/\d+(\.\d+)?/g)
+  if (!m || m.length < 3) return '#000000'
+  return (
+    '#' +
+    m
+      .slice(0, 3)
+      .map((n) => Math.round(Number(n)).toString(16).padStart(2, '0'))
+      .join('')
+  )
+}
 const PAGES: PageId[] = ['office', 'code', 'commands', 'settings']
 
 function Shell(): React.JSX.Element {
@@ -36,7 +51,8 @@ function Shell(): React.JSX.Element {
     return saved && PAGES.includes(saved) ? saved : 'office'
   })
   const [colors, setColors] = useState<ColorOverrides>(() => parseOverrides(store.get('colors')))
-  const [shortcuts, setShortcuts] = useState(() => parseShortcuts(store.get('shortcuts')))
+  const keys = useKeyMap()
+  const shortcuts = keys.actions
   // コマンドをターミナルへ送るときは、最後に使っていた Office / Code 画面のターミナルを使う
   const [lastBrowser, setLastBrowser] = useState<'office' | 'code'>(() =>
     store.get('page') === 'code' ? 'code' : 'office'
@@ -46,11 +62,6 @@ function Shell(): React.JSX.Element {
     text: string
     nonce: number
   } | null>(null)
-  const [rootDir, setRootDirState] = useState<string | null>(() => store.get('rootDir'))
-  const setRootDir = (dir: string | null): void => {
-    setRootDirState(dir)
-    if (dir) store.set('rootDir', dir)
-  }
 
   // 丸ボタンの機能 (送り先の画面ごと)
   const [action, setAction] = useState<{
@@ -74,8 +85,8 @@ function Shell(): React.JSX.Element {
     setPage(page)
   }
 
-  const office = useBrowserState('office', rootDir)
-  const code = useBrowserState('code', rootDir)
+  const office = useBrowserState('office')
+  const code = useBrowserState('code')
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -86,11 +97,12 @@ function Shell(): React.JSX.Element {
   useEffect(() => {
     applyColors(theme, colors)
     store.set('colors', JSON.stringify(colors))
+    // ウィンドウのボタン (最小化・最大化・閉じる) の色を画面に合わせる
+    const cs = getComputedStyle(document.documentElement)
+    const bg = cs.getPropertyValue('--bg').trim()
+    const fg = cs.getPropertyValue('--text').trim()
+    if (bg && fg) window.api.setTitleBarColors(toHex(bg), toHex(fg))
   }, [theme, colors])
-
-  useEffect(() => {
-    store.set('shortcuts', JSON.stringify(shortcuts))
-  }, [shortcuts])
 
   useEffect(() => {
     store.set('page', page)
@@ -98,8 +110,8 @@ function Shell(): React.JSX.Element {
   }, [page])
 
   const sendToTerminal = (text: string): void => {
-    if (!rootDir) {
-      toast('error', '先に Office / Code 画面でフォルダを選択してください')
+    if (!(lastBrowser === 'office' ? office : code).currentDir) {
+      toast('error', '先に Office / Code 画面でフォルダを開いてください')
       return
     }
     setInject({ page: lastBrowser, text, nonce: Date.now() })
@@ -128,7 +140,7 @@ function Shell(): React.JSX.Element {
       }
       const combo = comboOf(e)
       if (!combo) return
-      if (combo === MENU_SHORTCUT) {
+      if (combo === keys.commands.menu) {
         e.preventDefault()
         setRadialOpen((o) => !o)
         return
@@ -153,27 +165,8 @@ function Shell(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  // 前回のフォルダが消えていたらリセット
-  useEffect(() => {
-    if (rootDir)
-      window.api
-        .exists(rootDir)
-        .then((ok) => !ok && setRootDirState(null))
-        .catch(() => {})
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  const pickRoot = async (): Promise<void> => {
-    try {
-      const dir = await window.api.selectFolder()
-      if (dir) setRootDir(dir)
-    } catch (e) {
-      toast('error', errorMessage(e))
-    }
-  }
-
   return (
-    <div className="app">
+    <div className={`app platform-${window.api.platform}`}>
       <Sidebar
         page={page}
         onPage={setPage}
@@ -186,9 +179,6 @@ function Shell(): React.JSX.Element {
         {/* 両ページとも常に表示しておき、切替は非表示にするだけ (ターミナルを止めないため) */}
         <div className={`page-slot ${page === 'office' ? '' : 'hidden'}`}>
           <OfficePage
-            rootDir={rootDir}
-            onPickRoot={pickRoot}
-            onChangeRoot={setRootDir}
             state={office}
             active={page === 'office'}
             action={action?.page === 'office' ? action : null}
@@ -199,9 +189,6 @@ function Shell(): React.JSX.Element {
         </div>
         <div className={`page-slot ${page === 'code' ? '' : 'hidden'}`}>
           <CodePage
-            rootDir={rootDir}
-            onPickRoot={pickRoot}
-            onChangeRoot={setRootDir}
             state={code}
             active={page === 'code'}
             action={action?.page === 'code' ? action : null}
@@ -214,14 +201,7 @@ function Shell(): React.JSX.Element {
           <CommandsPage onSendToTerminal={sendToTerminal} />
         </div>
         <div className={`page-slot ${page === 'settings' ? '' : 'hidden'}`}>
-          <SettingsPage
-            theme={theme}
-            onTheme={setTheme}
-            colors={colors}
-            onColors={setColors}
-            shortcuts={shortcuts}
-            onShortcuts={setShortcuts}
-          />
+          <SettingsPage theme={theme} onTheme={setTheme} colors={colors} onColors={setColors} />
         </div>
       </main>
       <RadialMenu

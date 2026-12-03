@@ -492,6 +492,53 @@ export async function aiSearch(root: string, query: string, limit = 20): Promise
   if (Object.keys(idx.files).length === 0) throw new Error('先に「索引を作成」を実行してください')
   const q = normalize((await embed(s, [query], 'query'))[0])
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const files = scoreFiles(idx, q, words)
+  return [...searchDirs(idx, root, q, words, files), ...files.slice(0, limit)]
+}
+
+/** 作ってあるすべての索引から探す (ホーム画面用) */
+export async function aiSearchAll(query: string, limit = 20): Promise<AiSearchHit[]> {
+  const s = await settings()
+  let names: string[] = []
+  try {
+    names = (await fs.readdir(indexDir())).filter((n) => n.endsWith('.json'))
+  } catch {
+    /* まだない */
+  }
+  const roots: string[] = []
+  for (const n of names) {
+    try {
+      // 先頭だけ読んで root とモデルを確かめる
+      const head = (await fs.readFile(join(indexDir(), n), 'utf8')).slice(0, 2000)
+      const root = /"root":"((?:[^"\\]|\\.)*)"/.exec(head)?.[1]
+      const model = /"model":"((?:[^"\\]|\\.)*)"/.exec(head)?.[1]
+      if (root && model && JSON.parse(`"${model}"`) === s.embedModel)
+        roots.push(JSON.parse(`"${root}"`))
+    } catch {
+      /* 壊れた索引は飛ばす */
+    }
+  }
+  const live = roots.filter((r) => existsSync(r))
+  if (!live.length)
+    throw new Error('索引がありません。フォルダを開いて AI 画面の「索引を作成」を実行してください')
+  const q = normalize((await embed(s, [query], 'query'))[0])
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const files: AiSearchHit[] = []
+  const dirs: AiSearchHit[] = []
+  const seen = new Set<string>()
+  for (const root of live) {
+    const idx = await loadIndex(root, s.embedModel)
+    const f = scoreFiles(idx, q, words).filter((h) => !seen.has(h.path.toLowerCase()))
+    f.forEach((h) => seen.add(h.path.toLowerCase()))
+    files.push(...f)
+    dirs.push(...searchDirs(idx, root, q, words, f))
+  }
+  files.sort((a, b) => b.score - a.score)
+  dirs.sort((a, b) => b.score - a.score)
+  return [...dirs.slice(0, 6), ...files.slice(0, limit)]
+}
+
+function scoreFiles(idx: Index, q: Float32Array, words: string[]): AiSearchHit[] {
   const hits: AiSearchHit[] = []
   for (const [path, f] of Object.entries(idx.files)) {
     let best = -1
@@ -519,8 +566,7 @@ export async function aiSearch(root: string, query: string, limit = 20): Promise
         snippet: snippet.replace(/^ファイル名: .*\n/, '').slice(0, 220)
       })
   }
-  const files = hits.filter((h) => existsSync(h.path)).sort((a, b) => b.score - a.score)
-  return [...searchDirs(idx, root, q, words, files), ...files.slice(0, limit)]
+  return hits.filter((h) => existsSync(h.path)).sort((a, b) => b.score - a.score)
 }
 
 /**

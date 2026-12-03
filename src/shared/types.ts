@@ -12,6 +12,18 @@ export interface FsEntry {
   rel?: string
 }
 
+/** ホーム画面の場所 (よく使うフォルダ・ドライブ) */
+export interface Place {
+  kind: 'folder' | 'drive'
+  /** よく使うフォルダの種類 (desktop / documents など) */
+  id?: string
+  name: string
+  path: string
+  /** ドライブの空き容量・全体 (バイト) */
+  free?: number
+  total?: number
+}
+
 export interface ScanResult {
   entries: FsEntry[]
   truncated: boolean

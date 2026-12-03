@@ -12,7 +12,8 @@ import {
   FilePlus2,
   LayoutPanelLeft
 } from 'lucide-react'
-import { ACTIONS, MENU_SHORTCUT, showCombo, type ActionId } from '../lib/shortcuts'
+import { ACTIONS, showCombo, type ActionId } from '../lib/shortcuts'
+import { useKeyMap } from '../lib/keymap'
 
 const ICON: Record<ActionId, typeof Plus> = {
   ai: Sparkles,
@@ -37,6 +38,7 @@ interface Props {
 }
 
 export function RadialMenu({ open, onOpenChange, onAction, shortcuts }: Props): React.JSX.Element {
+  const menuKey = useKeyMap().commands.menu
   const closeTimer = useRef<number | null>(null)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -102,7 +104,7 @@ export function RadialMenu({ open, onOpenChange, onAction, shortcuts }: Props): 
         className="radial-main"
         onMouseEnter={enter}
         onClick={() => onOpenChange(!open)}
-        title={`機能メニュー (${showCombo(MENU_SHORTCUT)})`}
+        title={`機能メニュー (${showCombo(menuKey)})`}
         aria-label="機能メニュー"
       >
         <Plus size={22} />

@@ -22,33 +22,6 @@ export const DEFAULT_SHORTCUTS: Record<ActionId, string> = {
   organize: 'Ctrl+Shift+O'
 }
 
-/** 丸ボタンを開くキー */
-export const MENU_SHORTCUT = 'Ctrl+O'
-
-/** ファイル一覧などで使っていて、割り当てられないキー */
-export const RESERVED = [
-  'Ctrl+C',
-  'Ctrl+X',
-  'Ctrl+V',
-  'Ctrl+A',
-  'Ctrl+Z',
-  'Ctrl+T',
-  'Ctrl+W',
-  'Ctrl+L',
-  'Ctrl+F',
-  'Ctrl+O',
-  'Ctrl+Shift+N',
-  'Ctrl+Tab',
-  'Ctrl+Shift+Tab',
-  'Ctrl+D',
-  'F2',
-  'F5',
-  'Delete',
-  'Escape',
-  'Enter',
-  'Backspace'
-]
-
 export function parseShortcuts(text: string | null): Record<ActionId, string> {
   const out = { ...DEFAULT_SHORTCUTS }
   try {
@@ -77,10 +50,15 @@ export function comboOf(e: KeyboardEvent | React.KeyboardEvent): string | null {
 
 /** 表示用 (Mac では Ctrl を ⌘ に) */
 export function showCombo(c: string): string {
+  const k = c
+    .replace(/ArrowLeft/g, '←')
+    .replace(/ArrowRight/g, '→')
+    .replace(/ArrowUp/g, '↑')
+    .replace(/ArrowDown/g, '↓')
   return isMac
-    ? c
+    ? k
         .replace(/Ctrl\+/g, '⌘')
         .replace(/Shift\+/g, '⇧')
         .replace(/Alt\+/g, '⌥')
-    : c
+    : k
 }

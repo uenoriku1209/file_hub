@@ -33,6 +33,7 @@ import type {
   FsEntry,
   OrganizePlan,
   OrganizeResult,
+  Place,
   Result,
   ScanResult,
   SheetPreview,
@@ -57,6 +58,7 @@ const api: Api = {
   organize: (plan: OrganizePlan) => call<OrganizeResult>('fs:organize', plan),
   savePngCopy: (src: string, png: Uint8Array) => call<string>('fs:savePngCopy', src, png),
   scanDir: (dir: string) => call<ScanResult>('fs:scan', dir),
+  places: () => call<Place[]>('places:list'),
   readBytes: (p: string, limit?: number) => call<Uint8Array>('fs:readBytes', p, limit),
   exists: (p: string) => call<boolean>('fs:exists', p),
 
@@ -99,6 +101,7 @@ const api: Api = {
     status: (root: string) => call<AiIndexStatus>('ai:status', root),
     index: (root: string, job: string) => call<AiIndexStatus>('ai:index', root, job),
     search: (root: string, q: string) => call<AiSearchHit[]>('ai:search', root, q),
+    searchAll: (q: string) => call<AiSearchHit[]>('ai:searchAll', q),
     summarize: (paths: string[], job: string) => call<string>('ai:summarize', paths, job),
     organize: (dir: string, job: string, opts?: AiOrganizeOptions) =>
       call<AiOrganizeGroup[]>('ai:organize', dir, job, opts),
@@ -141,6 +144,7 @@ const api: Api = {
   htmlToPdf: (html: string, o: PdfHtmlOptions) => call<PdfResult>('pdf:fromHtml', html, o),
 
   setTheme: (mode: 'light' | 'dark') => ipcRenderer.send('theme:set', mode),
+  setTitleBarColors: (bg: string, fg: string) => ipcRenderer.send('window:titleBar', bg, fg),
 
   devenv: {
     detect: () => call<DevEnv>('devenv:detect'),

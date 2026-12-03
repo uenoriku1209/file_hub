@@ -1,6 +1,7 @@
 import { app, shell, BrowserWindow, nativeTheme, ipcMain, protocol, net, Menu } from 'electron'
 import { pathToFileURL } from 'url'
 import { join } from 'path'
+import { readFileSync, writeFileSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { registerIpc } from './ipc'
@@ -13,16 +14,54 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'filehub-media', privileges: { secure: true, stream: true, supportFetchAPI: true } }
 ])
 
+/** ウィンドウの大きさ・最大化を覚えておく (初めては最大化して開く) */
+interface WinState {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  maximized: boolean
+}
+const statePath = (): string => join(app.getPath('userData'), 'window-state.json')
+function loadWinState(): WinState {
+  try {
+    const v = JSON.parse(readFileSync(statePath(), 'utf8')) as WinState
+    if (v.width > 400 && v.height > 300) return v
+  } catch {
+    /* 初回 */
+  }
+  return { width: 1360, height: 860, maximized: true }
+}
+
+const isMac = process.platform === 'darwin'
+/** タイトルバーの高さ (アプリ上部のタブの列と同じ) */
+const BAR_HEIGHT = 44
+
 function createWindow(): void {
+  const st = loadWinState()
+  const dark = nativeTheme.shouldUseDarkColors
   const mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    x: st.x,
+    y: st.y,
+    width: st.width,
+    height: st.height,
     minWidth: 980,
     minHeight: 620,
     show: false,
     autoHideMenuBar: true,
     title: 'File Hub',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#14181d' : '#eef1f5',
+    backgroundColor: dark ? '#0e0e10' : '#f4f4f5',
+    // 枠のタイトルバーをなくし、アプリの画面を上端まで使う
+    titleBarStyle: 'hidden',
+    ...(isMac
+      ? { trafficLightPosition: { x: 16, y: 15 } }
+      : {
+          titleBarOverlay: {
+            color: dark ? '#0e0e10' : '#f4f4f5',
+            symbolColor: dark ? '#f4f4f5' : '#18181b',
+            height: BAR_HEIGHT
+          }
+        }),
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -32,7 +71,29 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => {
+    if (st.maximized) mainWindow.maximize()
     mainWindow.show()
+  })
+
+  const saveState = (): void => {
+    try {
+      const b = mainWindow.getNormalBounds()
+      const v: WinState = { ...b, maximized: mainWindow.isMaximized() }
+      writeFileSync(statePath(), JSON.stringify(v))
+    } catch {
+      /* noop */
+    }
+  }
+  mainWindow.on('close', saveState)
+
+  ipcMain.removeAllListeners('window:titleBar')
+  ipcMain.on('window:titleBar', (_e, bg: string, fg: string) => {
+    if (isMac || mainWindow.isDestroyed()) return
+    try {
+      mainWindow.setTitleBarOverlay({ color: bg, symbolColor: fg, height: BAR_HEIGHT })
+    } catch {
+      /* 対応していない環境 */
+    }
   })
 
   mainWindow.on('closed', () => killAll())

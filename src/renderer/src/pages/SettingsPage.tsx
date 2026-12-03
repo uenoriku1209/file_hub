@@ -4,7 +4,6 @@ import {
   RotateCcw,
   Sun,
   Moon,
-  Keyboard,
   Sparkles,
   ShieldCheck,
   AlertTriangle,
@@ -13,15 +12,6 @@ import {
   Save
 } from 'lucide-react'
 import { DEFAULT_AI_SETTINGS, type AiSettings } from '../../../shared/ai'
-import {
-  ACTIONS,
-  DEFAULT_SHORTCUTS,
-  MENU_SHORTCUT,
-  RESERVED,
-  comboOf,
-  showCombo,
-  type ActionId
-} from '../lib/shortcuts'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
 import {
@@ -41,8 +31,6 @@ interface Props {
   onTheme: (t: Theme) => void
   colors: ColorOverrides
   onColors: (c: ColorOverrides) => void
-  shortcuts: Record<ActionId, string>
-  onShortcuts: (s: Record<ActionId, string>) => void
 }
 
 const CHANNELS = [
@@ -178,135 +166,6 @@ function ColorRow({
         })}
       </div>
     </div>
-  )
-}
-
-/* ---------------- ショートカット ---------------- */
-
-function ShortcutInput({
-  value,
-  onChange,
-  taken
-}: {
-  value: string
-  onChange: (v: string) => void
-  taken: (combo: string) => string | null
-}): React.JSX.Element {
-  const [recording, setRecording] = useState(false)
-  const [msg, setMsg] = useState('')
-  return (
-    <div className="shortcut-cell">
-      <button
-        className={`shortcut-input ${recording ? 'rec' : ''}`}
-        onClick={() => {
-          setRecording(true)
-          setMsg('')
-        }}
-        onBlur={() => setRecording(false)}
-        onKeyDown={(e) => {
-          if (!recording) return
-          e.preventDefault()
-          e.stopPropagation()
-          if (e.key === 'Escape') return setRecording(false)
-          const c = comboOf(e)
-          if (!c) return
-          if (!c.includes('Ctrl') && !c.includes('Alt') && !/^F\d+$/.test(c)) {
-            setMsg('Ctrl / Alt と組み合わせてください')
-            return
-          }
-          const t = taken(c)
-          if (t) {
-            setMsg(t)
-            return
-          }
-          onChange(c)
-          setRecording(false)
-        }}
-      >
-        {recording ? 'キーを押してください…' : <kbd>{showCombo(value)}</kbd>}
-      </button>
-      {msg && <span className="form-error">{msg}</span>}
-    </div>
-  )
-}
-
-const KEY_HELP: [string, string][] = [
-  ['Ctrl+C / X / V', 'コピー / 切り取り / 貼り付け（エクスプローラーとも共通）'],
-  ['Ctrl+D', '複製'],
-  ['Ctrl+Z', '元に戻す（名前の変更・移動・コピー・フォルダ作成）'],
-  ['Ctrl+A', 'すべて選択（Ctrl / Shift + クリックで複数選択）'],
-  ['Delete', 'ごみ箱へ'],
-  ['F2', '名前の変更'],
-  ['Alt+← / →', '戻る / 進む（マウスの戻る・進むボタンも可）'],
-  ['Alt+↑', '上のフォルダ'],
-  ['Ctrl+T / W', '新しいタブ / タブを閉じる'],
-  ['Ctrl+Tab', '次のタブ'],
-  ['Ctrl+L', 'パスを入力して移動'],
-  ['Ctrl+F', 'ファイル名で検索'],
-  ['Ctrl+Shift+N', '新しいフォルダ'],
-  ['F5', '読み直し（普段は自動で更新されます）']
-]
-
-function ShortcutSection({
-  shortcuts,
-  onShortcuts
-}: {
-  shortcuts: Record<ActionId, string>
-  onShortcuts: (s: Record<ActionId, string>) => void
-}): React.JSX.Element {
-  const changed = ACTIONS.some((a) => shortcuts[a.id] !== DEFAULT_SHORTCUTS[a.id])
-  return (
-    <section className="card settings-card">
-      <div className="card-title row">
-        <span>
-          <Keyboard size={13} /> ショートカット
-        </span>
-        <button
-          className="btn small"
-          disabled={!changed}
-          onClick={() => onShortcuts({ ...DEFAULT_SHORTCUTS })}
-        >
-          <RotateCcw size={13} /> 標準に戻す
-        </button>
-      </div>
-      <div className="settings-body">
-        <p className="muted small">
-          右下の丸ボタンの機能を開くキーです。<kbd>{showCombo(MENU_SHORTCUT)}</kbd>{' '}
-          で丸ボタンを開き、開いている間は最後の文字キー（例: Git なら G）だけでも選べます。
-          キーの欄を押してから、割り当てたいキーを押してください。
-        </p>
-        <div className="shortcut-table">
-          {ACTIONS.map((a) => (
-            <div key={a.id} className="shortcut-row">
-              <div>
-                <strong>{a.label}</strong>
-                <div className="muted small">{a.hint}</div>
-              </div>
-              <ShortcutInput
-                value={shortcuts[a.id]}
-                onChange={(v) => onShortcuts({ ...shortcuts, [a.id]: v })}
-                taken={(c) => {
-                  if (RESERVED.includes(c)) return `${showCombo(c)} はファイル操作で使っています`
-                  const other = ACTIONS.find((x) => x.id !== a.id && shortcuts[x.id] === c)
-                  return other ? `「${other.label}」で使っています` : null
-                }}
-              />
-            </div>
-          ))}
-        </div>
-        <details className="key-help">
-          <summary>ファイル一覧のキー操作</summary>
-          <div className="key-grid">
-            {KEY_HELP.map(([k, v]) => (
-              <div key={k} className="key-row">
-                <kbd>{showCombo(k)}</kbd>
-                <span>{v}</span>
-              </div>
-            ))}
-          </div>
-        </details>
-      </div>
-    </section>
   )
 }
 
@@ -506,14 +365,7 @@ function AiSection(): React.JSX.Element {
 
 /* ---------------- 画面 ---------------- */
 
-export function SettingsPage({
-  theme,
-  onTheme,
-  colors,
-  onColors,
-  shortcuts,
-  onShortcuts
-}: Props): React.JSX.Element {
+export function SettingsPage({ theme, onTheme, colors, onColors }: Props): React.JSX.Element {
   // 編集するテーマ (最初は今のテーマ)。違うほうを選ぶと画面もそちらに切り替える
   const set = colors[theme]
   const current = (key: ColorKey): Rgb => set[key] ?? DEFAULT_COLORS[theme][key]
@@ -529,7 +381,7 @@ export function SettingsPage({
 
   return (
     <div className="page settings-page">
-      <div className="tabbar">
+      <div className="tabbar app-drag">
         <span className="page-title">設定</span>
       </div>
       <div className="settings-scroll">
@@ -594,7 +446,9 @@ export function SettingsPage({
           </div>
         </section>
 
-        <ShortcutSection shortcuts={shortcuts} onShortcuts={onShortcuts} />
+        <p className="muted small settings-note">
+          キー操作（ショートカット）の一覧と変更は、左の「コマンド」画面にあります。
+        </p>
         <AiSection />
       </div>
     </div>

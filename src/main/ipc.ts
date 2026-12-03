@@ -43,9 +43,11 @@ import { applyOrganize } from './organize'
 import { readClipboardFiles, writeClipboardFiles } from './clipboardFiles'
 import { watchDir, unwatchDir } from './watch'
 import { inspectKeyFile } from './keyInfo'
+import { listPlaces } from './places'
 import {
   aiOrganize,
   aiSearch,
+  aiSearchAll,
   aiSummarize,
   buildIndex,
   cancelAiJob,
@@ -187,6 +189,8 @@ export function registerIpc(): void {
   handle('ai:status', (_e, root: string) => indexStatus(root))
   handle('ai:index', (e, root: string, job: string) => buildIndex(root, job, aiSend(e.sender)))
   handle('ai:search', (_e, root: string, q: string) => aiSearch(root, q))
+  handle('ai:searchAll', (_e, q: string) => aiSearchAll(q))
+  handle('places:list', () => listPlaces())
   handle('ai:summarize', (e, paths: string[], job: string) =>
     aiSummarize(paths, job, aiSend(e.sender))
   )

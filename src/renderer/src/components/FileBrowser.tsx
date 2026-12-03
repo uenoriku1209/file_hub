@@ -38,7 +38,9 @@ import {
   CopyPlus,
   Undo2,
   Package,
-  Link2
+  Link2,
+  Star,
+  Home as HomeIcon
 } from 'lucide-react'
 import type { FsEntry } from '../../../shared/types'
 import { type Category, ARCHIVE_EXTS, categoryOf } from '../lib/fileTypes'
@@ -51,20 +53,22 @@ import { ContextMenu, type MenuEntry } from './ContextMenu'
 import { MoveDialog } from './MoveDialog'
 import { OrganizeModal } from './OrganizeModal'
 import { useToast } from '../lib/toast'
-import { DELETE_KEY, MOD_KEY, REVEAL_LABEL, TRASH_NAME, isMac } from '../lib/platform'
+import { REVEAL_LABEL, TRASH_NAME, isMac } from '../lib/platform'
 import type { BrowserState } from '../lib/browserState'
 import { readPasteSource, setFileClip, useCutPaths } from '../lib/fileClipboard'
 import { popUndo, pushUndo } from '../lib/undo'
-import type { ActionId } from '../lib/shortcuts'
+import { comboOf, showCombo, type ActionId } from '../lib/shortcuts'
+import { useKeyMap, type CommandId } from '../lib/keymap'
+import { isFavorite, toggleFavorite, usePlaces } from '../lib/places'
+import { Home } from './Home'
 
 type SortKey = 'name' | 'mtime' | 'size'
 
 interface Props {
   title: string
+  page: 'office' | 'code'
+  /** 左のフォルダ一覧の起点 (ホームのときは null) */
   rootDir: string | null
-  onPickRoot: () => void
-  /** ルートの外のフォルダをアドレスバーで開いたとき */
-  onChangeRoot: (dir: string) => void
   categories: Category[]
   state: BrowserState
   /** この画面が表示中か (キー操作を受け付ける) */
@@ -169,6 +173,10 @@ const samePath = (a: string, b: string): boolean =>
 export function FileBrowser(p: Props): React.JSX.Element {
   const toast = useToast()
   const st = p.state
+  const keys = useKeyMap().commands
+  /** メニューなどに出すキーの表記 */
+  const kh = (id: CommandId): string => showCombo(keys[id])
+  const places = usePlaces()
   const watchId = useId()
   const [entries, setEntries] = useState<FsEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -635,16 +643,16 @@ export function FileBrowser(p: Props): React.JSX.Element {
         {
           label: '貼り付け',
           icon: <ClipboardPaste size={15} />,
-          hint: `${MOD_KEY}V`,
+          hint: kh('paste'),
           onClick: () => paste()
         },
         {
           label: '新しいフォルダ',
           icon: <FolderPlus size={15} />,
-          hint: `${MOD_KEY}Shift+N`,
+          hint: kh('newFolder'),
           onClick: () => setNewFolder('')
         },
-        { label: '元に戻す', icon: <Undo2 size={15} />, hint: `${MOD_KEY}Z`, onClick: undo },
+        { label: '元に戻す', icon: <Undo2 size={15} />, hint: kh('undo'), onClick: undo },
         null,
         {
           label: REVEAL_LABEL,
@@ -676,6 +684,11 @@ export function FileBrowser(p: Props): React.JSX.Element {
                     label: '新しいタブで開く',
                     icon: <Plus size={15} />,
                     onClick: () => st.newTab(e.path)
+                  },
+                  {
+                    label: isFavorite(e.path, places) ? '★ から外す' : '★ に追加',
+                    icon: <Star size={15} />,
+                    onClick: () => toggleFavorite(e.path)
                   }
                 ]
               : []),
@@ -689,13 +702,13 @@ export function FileBrowser(p: Props): React.JSX.Element {
       {
         label: multi ? `${items.length} 件をコピー` : 'コピー',
         icon: <Copy size={15} />,
-        hint: `${MOD_KEY}C`,
+        hint: kh('copy'),
         onClick: () => clipCopy(items, false)
       },
       {
         label: '切り取り',
         icon: <Scissors size={15} />,
-        hint: `${MOD_KEY}X`,
+        hint: kh('cut'),
         onClick: () => clipCopy(items, true)
       },
       ...(e.isDir && !multi
@@ -710,7 +723,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
       {
         label: '複製',
         icon: <CopyPlus size={15} />,
-        hint: `${MOD_KEY}D`,
+        hint: kh('duplicate'),
         onClick: () =>
           copyTo(
             items.map((i) => i.path),
@@ -724,7 +737,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
             {
               label: '名前を変更',
               icon: <Pencil size={15} />,
-              hint: 'F2',
+              hint: kh('rename'),
               onClick: () => startRename(e)
             }
           ]),
@@ -766,7 +779,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
       {
         label: `${TRASH_NAME}に移動`,
         icon: <Trash2 size={15} />,
-        hint: DELETE_KEY,
+        hint: kh('trash'),
         danger: true,
         onClick: () => trash(items)
       }
@@ -790,105 +803,80 @@ export function FileBrowser(p: Props): React.JSX.Element {
   }
 
   const [editingPath, setEditingPath] = useState<string | null>(null)
-  const atRoot = !!p.rootDir && samePath(currentDir, p.rootDir)
+  /** 上のフォルダへ (起点より上にも行ける。ドライブの一番上ならホームへ) */
   const up = (): void => {
-    if (!atRoot) st.setCurrentDir(parentDir(currentDir))
+    if (!currentDir) return
+    const parent = parentDir(currentDir)
+    if (!parent || samePath(parent, currentDir)) st.goHome()
+    else st.setCurrentDir(parent)
   }
 
   // 画面全体のショートカット (入力欄・ターミナルの中では効かない)
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   useLayoutEffect(() => {
     keyRef.current = (e: KeyboardEvent): void => {
-      if (!p.active || !p.rootDir || renaming) return
-      const mod = e.ctrlKey || (isMac && e.metaKey)
-      const k = e.key
-      // タブ・履歴は入力中でも使えるようにする
-      if (mod && !e.shiftKey && k.toLowerCase() === 't') {
+      if (!p.active || renaming) return
+      const c = comboOf(e)
+      if (!c) return
+      const is = (id: CommandId): boolean => keys[id] === c
+      const run = (fn: () => void): void => {
         e.preventDefault()
-        st.newTab(currentDir)
+        fn()
+      }
+      // タブ・履歴は入力中やホームでも使えるようにする
+      if (is('newTab')) return run(() => st.newTab())
+      if (is('dupTab')) return run(st.duplicateTab)
+      if (is('closeTab')) return run(() => st.closeTab(st.activeTab))
+      if (is('nextTab') || is('prevTab'))
+        return run(() => {
+          const i = st.tabs.findIndex((t) => t.id === st.activeTab)
+          const n = st.tabs.length
+          st.switchTab(st.tabs[(i + (is('prevTab') ? n - 1 : 1)) % n].id)
+        })
+      if (is('back')) return run(st.back)
+      if (is('forward')) return run(st.forward)
+      if (is('home')) return run(st.goHome)
+      if (st.isHome) {
+        if (c === 'Backspace' && !isEditable(e.target)) run(st.back)
         return
       }
-      if (mod && k.toLowerCase() === 'w') {
-        e.preventDefault()
-        st.closeTab(st.activeTab)
-        return
-      }
-      if (mod && k === 'Tab') {
-        e.preventDefault()
-        const i = st.tabs.findIndex((t) => t.id === st.activeTab)
-        const n = st.tabs.length
-        st.switchTab(st.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id)
-        return
-      }
-      if (e.altKey && k === 'ArrowLeft') {
-        e.preventDefault()
-        st.back()
-        return
-      }
-      if (e.altKey && k === 'ArrowRight') {
-        e.preventDefault()
-        st.forward()
-        return
-      }
+      if (is('address')) return run(() => setEditingPath(currentDir))
+      if (is('find')) return run(() => searchRef.current?.focus())
       if (isEditable(e.target)) return
-      if (e.altKey && k === 'ArrowUp') {
-        e.preventDefault()
-        up()
+      if (is('up')) return run(up)
+      if (is('favorite'))
+        return run(() =>
+          toast('success', toggleFavorite(currentDir) ? '★ に追加しました' : '★ から外しました')
+        )
+      const focus = rows.find((r) => r.path === (sel[sel.length - 1] ?? ''))
+      if (is('selectAll')) return run(() => setSel(rows.map((r) => r.path)))
+      if (is('copy')) return run(() => clipCopy(selectedEntries, false))
+      if (is('cut')) return run(() => clipCopy(selectedEntries, true))
+      if (is('paste')) return run(paste)
+      if (is('duplicate'))
+        return run(() => {
+          if (selectedEntries.length)
+            copyTo(
+              selectedEntries.map((s) => s.path),
+              currentDir
+            )
+        })
+      if (is('undo')) return run(undo)
+      if (is('newFolder')) return run(() => setNewFolder(''))
+      if (is('refresh')) return run(refresh)
+      if (is('rename')) {
+        if (focus) run(() => startRename(focus))
         return
       }
-      const focus = rows.find((r) => r.path === (sel[sel.length - 1] ?? ''))
-      if (mod && k.toLowerCase() === 'a') {
-        e.preventDefault()
-        setSel(rows.map((r) => r.path))
-      } else if (mod && k.toLowerCase() === 'c') {
-        e.preventDefault()
-        clipCopy(selectedEntries, false)
-      } else if (mod && k.toLowerCase() === 'x') {
-        e.preventDefault()
-        clipCopy(selectedEntries, true)
-      } else if (mod && k.toLowerCase() === 'v') {
-        e.preventDefault()
-        paste()
-      } else if (mod && k.toLowerCase() === 'd') {
-        e.preventDefault()
-        if (selectedEntries.length)
-          copyTo(
-            selectedEntries.map((s) => s.path),
-            currentDir
-          )
-      } else if (mod && k.toLowerCase() === 'z') {
-        e.preventDefault()
-        undo()
-      } else if (mod && e.shiftKey && k.toLowerCase() === 'n') {
-        e.preventDefault()
-        setNewFolder('')
-      } else if (mod && k.toLowerCase() === 'f') {
-        e.preventDefault()
-        searchRef.current?.focus()
-      } else if (mod && k.toLowerCase() === 'l') {
-        e.preventDefault()
-        setEditingPath(currentDir)
-      } else if (k === 'F5') {
-        e.preventDefault()
-        refresh()
-      } else if (k === 'F2' && focus) {
-        e.preventDefault()
-        startRename(focus)
-      } else if (
-        (k === 'Delete' || (isMac && e.metaKey && k === 'Backspace')) &&
-        selectedEntries.length
-      ) {
-        e.preventDefault()
-        trash(selectedEntries)
-      } else if (k === 'Backspace') {
-        e.preventDefault()
-        st.back()
-      } else if (k === 'Enter' && focus) {
-        e.preventDefault()
-        open(focus)
-      } else if (k === 'Escape') {
-        setSel([])
-      } else if ((k === 'ArrowDown' || k === 'ArrowUp') && rows.length) {
+      if (is('trash')) {
+        if (selectedEntries.length) run(() => trash(selectedEntries))
+        return
+      }
+      const k = e.key
+      if (k === 'Backspace') run(st.back)
+      else if (k === 'Enter' && focus) run(() => open(focus))
+      else if (k === 'Escape') setSel([])
+      else if ((k === 'ArrowDown' || k === 'ArrowUp') && rows.length) {
         e.preventDefault()
         const i = focus ? rows.indexOf(focus) : -1
         const next = rows[Math.max(0, Math.min(rows.length - 1, i + (k === 'ArrowDown' ? 1 : -1)))]
@@ -978,19 +966,21 @@ export function FileBrowser(p: Props): React.JSX.Element {
     />
   )
 
-  // パンくずリスト (ルートからの相対)
+  // パンくずリスト (ドライブから。起点より上を押すと、そこが新しい起点になる)
   const crumbs = useMemo(() => {
-    if (!p.rootDir || !currentDir) return []
-    const sep = sepOf(p.rootDir)
-    const rel = currentDir.slice(p.rootDir.length).split(/[\\/]/).filter(Boolean)
-    const out = [{ name: basename(p.rootDir) || p.rootDir, path: p.rootDir }]
-    let acc = p.rootDir.replace(/[\\/]+$/, '')
-    for (const r of rel) {
-      acc = acc + sep + r
-      out.push({ name: r, path: acc })
-    }
+    if (!currentDir) return []
+    const sep = sepOf(currentDir)
+    const parts = currentDir.split(/[\\/]/).filter(Boolean)
+    const out: { name: string; path: string }[] = []
+    let acc = ''
+    if (sep === '/') out.push({ name: '/', path: '/' })
+    parts.forEach((part, i) => {
+      acc = i === 0 && sep === '\\' ? part + sep : (acc.endsWith(sep) ? acc : acc + sep) + part
+      if (sep === '/' && i === 0) acc = '/' + part
+      out.push({ name: part, path: acc })
+    })
     return out
-  }, [p.rootDir, currentDir])
+  }, [currentDir])
 
   const goPath = async (raw: string): Promise<void> => {
     const path = raw.trim().replace(/^"|"$/g, '')
@@ -1002,36 +992,64 @@ export function FileBrowser(p: Props): React.JSX.Element {
       if (!list) {
         // ファイルなら、そのフォルダを開いて選ぶ
         const dir = parentDir(path)
-        if (
-          p.rootDir &&
-          (samePath(dir, p.rootDir) || dir.toLowerCase().startsWith(p.rootDir.toLowerCase()))
+        st.setCurrentDir(dir)
+        const f = (await window.api.listDir(dir).catch(() => [])).find((x) =>
+          samePath(x.path, path)
         )
-          st.setCurrentDir(dir)
-        else p.onChangeRoot(dir)
+        if (f) st.setSelected(f)
         return
       }
-      if (
-        p.rootDir &&
-        path.toLowerCase().startsWith(p.rootDir.replace(/[\\/]+$/, '').toLowerCase())
-      )
-        st.setCurrentDir(path)
-      else p.onChangeRoot(path)
+      st.setCurrentDir(path)
     } catch (e) {
       toast('error', `開けません: ${errorMessage(e)}`)
     }
   }
 
-  if (!p.rootDir) {
+  // タブ (ウィンドウのタイトルバーも兼ねる: 空いている所をドラッグでウィンドウを動かせる)
+  const tabbar = (
+    <div className="tabbar app-drag">
+      <span className="page-title">{p.title}</span>
+      <div className="tabs-strip">
+        {st.tabs.map((t) => (
+          <div
+            key={t.id}
+            className={`ftab ${t.id === st.activeTab ? 'active' : ''}`}
+            onClick={() => st.switchTab(t.id)}
+            onAuxClick={(e) => e.button === 1 && st.closeTab(t.id)}
+            title={t.dir || 'ホーム'}
+          >
+            {t.dir ? <Folder size={13} /> : <HomeIcon size={13} />}
+            <span>{t.dir ? basename(t.dir) || t.dir : 'ホーム'}</span>
+            {(st.tabs.length > 1 || t.dir) && (
+              <button
+                className="ftab-close"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  st.closeTab(t.id)
+                }}
+                title={`タブを閉じる (${kh('closeTab')})`}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        ))}
+        <button
+          className="ftab-add"
+          onClick={() => st.newTab()}
+          title={`新しいタブ (${kh('newTab')}) ／ 今のタブを複製 (${kh('dupTab')})`}
+        >
+          <Plus size={14} />
+        </button>
+      </div>
+    </div>
+  )
+
+  if (st.isHome) {
     return (
       <div className="page">
-        <div className="welcome card">
-          <div className="welcome-icon">{p.emptyIcon}</div>
-          <h2>フォルダを選択してください</h2>
-          <p>フォルダを選ぶと、中のファイルとサブフォルダが表示されます。</p>
-          <button className="btn btn-primary" onClick={p.onPickRoot}>
-            <FolderOpen size={16} /> フォルダを選択
-          </button>
-        </div>
+        {tabbar}
+        <Home page={p.page} state={st} active={p.active} />
       </div>
     )
   }
@@ -1057,49 +1075,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
 
   return (
     <div className="page">
-      {/* タブ */}
-      <div className="tabbar">
-        <span className="page-title">{p.title}</span>
-        <div className="tabs-strip">
-          {st.tabs.map((t) => (
-            <div
-              key={t.id}
-              className={`ftab ${t.id === st.activeTab ? 'active' : ''}`}
-              onClick={() => st.switchTab(t.id)}
-              onAuxClick={(e) => e.button === 1 && st.closeTab(t.id)}
-              title={t.dir}
-            >
-              <Folder size={13} />
-              <span>{basename(t.dir) || t.dir}</span>
-              {st.tabs.length > 1 && (
-                <button
-                  className="ftab-close"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    st.closeTab(t.id)
-                  }}
-                  title={`タブを閉じる (${MOD_KEY}W)`}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-          ))}
-          <button
-            className="ftab-add"
-            onClick={() => st.newTab(currentDir)}
-            title={`新しいタブ (${MOD_KEY}T)`}
-          >
-            <Plus size={14} />
-          </button>
-        </div>
-        <button className="path-pill" onClick={p.onPickRoot} title="表示するフォルダを変更">
-          <FolderOpen size={14} />
-          <span>
-            <bdi>{p.rootDir}</bdi>
-          </span>
-        </button>
-      </div>
+      {tabbar}
 
       {/* アドレスバー・検索 */}
       <div className="toolbar">
@@ -1108,7 +1084,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
             className="btn-icon small ghost"
             disabled={!st.canBack}
             onClick={st.back}
-            title="戻る (Alt+←)"
+            title={`戻る (${kh('back')})`}
           >
             <ChevronLeft size={16} />
           </button>
@@ -1116,17 +1092,23 @@ export function FileBrowser(p: Props): React.JSX.Element {
             className="btn-icon small ghost"
             disabled={!st.canForward}
             onClick={st.forward}
-            title="進む (Alt+→)"
+            title={`進む (${kh('forward')})`}
           >
             <ChevronRight size={16} />
           </button>
           <button
             className="btn-icon small ghost"
-            disabled={atRoot}
             onClick={up}
-            title="上のフォルダへ (Alt+↑)"
+            title={`上のフォルダへ (${kh('up')})`}
           >
             <ArrowUp size={15} />
+          </button>
+          <button
+            className="btn-icon small ghost"
+            onClick={st.goHome}
+            title={`ホーム (${kh('home')})`}
+          >
+            <HomeIcon size={15} />
           </button>
         </div>
         {editingPath !== null ? (
@@ -1146,7 +1128,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
           <div
             className="address"
             onClick={(e) => e.target === e.currentTarget && setEditingPath(currentDir)}
-            title={`クリックでパスを入力 (${MOD_KEY}L)`}
+            title={`クリックでパスを入力 (${kh('address')})`}
           >
             {crumbs.map((c, i) => (
               <span key={c.path} className="crumb-wrap" {...dropProps(c.path)}>
@@ -1162,6 +1144,13 @@ export function FileBrowser(p: Props): React.JSX.Element {
             {loading && <RefreshCw size={12} className="spin address-spin" />}
           </div>
         )}
+        <button
+          className={`btn-icon small ghost fav-btn ${isFavorite(currentDir, places) ? 'on' : ''}`}
+          onClick={() => toggleFavorite(currentDir)}
+          title={`${isFavorite(currentDir, places) ? '★ から外す' : '★ に追加'} (${kh('favorite')})`}
+        >
+          <Star size={15} fill={isFavorite(currentDir, places) ? 'currentColor' : 'none'} />
+        </button>
         <div className="search">
           <Search size={14} />
           <input
@@ -1209,8 +1198,26 @@ export function FileBrowser(p: Props): React.JSX.Element {
               <span>フォルダ</span>
               <CollapseButton disabled={!canCollapse} onClick={() => collapse('tree')} />
             </div>
+            {places.favorites.length > 0 && (
+              <div className="fav-list">
+                {places.favorites.map((f) => (
+                  <div
+                    key={f}
+                    className={`fav-row ${samePath(f, currentDir) ? 'selected' : ''} ${
+                      dropTarget === f ? 'drop-target' : ''
+                    }`}
+                    onClick={() => st.openFolder(f)}
+                    title={f}
+                    {...dropProps(f)}
+                  >
+                    <Star size={13} fill="currentColor" />
+                    <span>{basename(f) || f}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             <FolderTree
-              root={p.rootDir}
+              root={p.rootDir ?? currentDir}
               current={currentDir}
               onSelect={st.setCurrentDir}
               refreshKey={refreshKey}
@@ -1253,7 +1260,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
                 <button
                   className="btn-icon small ghost"
                   onClick={() => setNewFolder('')}
-                  title={`新しいフォルダ (${MOD_KEY}Shift+N)`}
+                  title={`新しいフォルダ (${kh('newFolder')})`}
                 >
                   <FolderPlus size={15} />
                 </button>

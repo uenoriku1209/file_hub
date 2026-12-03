@@ -11,8 +11,10 @@ import {
   SquareTerminal,
   Save,
   Command as CommandIcon,
-  Sparkles
+  Sparkles,
+  Keyboard
 } from 'lucide-react'
+import { KeySettings } from '../components/KeySettings'
 import type { SavedCommand } from '../../../shared/git'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
@@ -68,6 +70,8 @@ export function CommandsPage({ onSendToTerminal }: Props): React.JSX.Element {
   const [command, setCommand] = useState('')
   const [description, setDescription] = useState('')
   const commandRef = useRef<HTMLTextAreaElement>(null)
+  /** キー操作の一覧 / 登録したコマンド */
+  const [tab, setTab] = useState<'keys' | 'saved'>('keys')
 
   useEffect(() => {
     window.api
@@ -198,93 +202,111 @@ export function CommandsPage({ onSendToTerminal }: Props): React.JSX.Element {
 
   return (
     <div className="page">
-      <header className="page-header">
-        <div>
-          <h1>コマンド</h1>
-          <p className="subtitle">
-            よく使うコマンドを登録して一覧できます（コピー・ターミナルへの入力）
-          </p>
-        </div>
-        <div className="header-actions">
-          <button className="btn btn-primary" onClick={startNew}>
-            <Plus size={17} /> コマンドを登録
+      <div className="tabbar app-drag">
+        <span className="page-title">コマンド</span>
+        <div className="seg">
+          <button className={tab === 'keys' ? 'on' : ''} onClick={() => setTab('keys')}>
+            <Keyboard size={13} /> キー操作
+          </button>
+          <button className={tab === 'saved' ? 'on' : ''} onClick={() => setTab('saved')}>
+            <SquareTerminal size={13} /> 登録したコマンド
           </button>
         </div>
-      </header>
-
-      <div className="toolbar">
-        <div className="search wide">
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="コマンド・内容で検索"
-          />
-          {query ? (
-            <button className="search-clear" onClick={() => setQuery('')}>
-              <X size={15} />
-            </button>
-          ) : (
-            <Search size={16} />
-          )}
-        </div>
-        <span className="muted small-text">{list.length} 件</span>
+        <span className="spacer" />
+        {tab === 'saved' && (
+          <button className="btn small btn-primary" onClick={startNew}>
+            <Plus size={14} /> コマンドを登録
+          </button>
+        )}
       </div>
 
-      <div className="card cmd-card">
-        {editing === 'new' && form}
-        <div className="cmd-table">
-          <div className="cmd-row head">
-            <span>コマンド</span>
-            <span>内容</span>
-            <span />
-          </div>
-          {visible.map((c) =>
-            editing === c.id ? (
-              <div key={c.id}>{form}</div>
-            ) : (
-              <div key={c.id} className="cmd-row">
-                <pre className="cmd-command">{c.command}</pre>
-                <span className="cmd-desc">
-                  {c.description || <span className="muted">（説明なし）</span>}
-                </span>
-                <span className="cmd-actions">
-                  <CopyButton text={c.command} />
-                  <button
-                    className="btn-icon small"
-                    title="ターミナルに入力する（Enter は押しません）"
-                    onClick={() => onSendToTerminal(c.command)}
-                  >
-                    <SquareTerminal size={14} />
-                  </button>
-                  <button className="btn-icon small" title="編集" onClick={() => startEdit(c)}>
-                    <Pencil size={14} />
-                  </button>
-                  <button className="btn-icon small danger" title="削除" onClick={() => remove(c)}>
-                    <Trash2 size={14} />
-                  </button>
-                </span>
-              </div>
-            )
-          )}
-          {loaded && list.length === 0 && editing !== 'new' && (
-            <div className="cmd-empty">
-              <CommandIcon size={36} strokeWidth={1.4} />
-              <p>まだコマンドが登録されていません</p>
-              <div className="key-row">
-                <button className="btn btn-primary" onClick={startNew}>
-                  <Plus size={16} /> コマンドを登録
+      {tab === 'keys' && (
+        <div className="commands-scroll">
+          <KeySettings />
+        </div>
+      )}
+
+      {tab === 'saved' && (
+        <>
+          <div className="toolbar">
+            <div className="search wide">
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="コマンド・内容で検索"
+              />
+              {query ? (
+                <button className="search-clear" onClick={() => setQuery('')}>
+                  <X size={15} />
                 </button>
-                <button className="btn" onClick={addSamples}>
-                  <Sparkles size={16} /> よく使うコマンドの例を追加
-                </button>
-              </div>
+              ) : (
+                <Search size={16} />
+              )}
             </div>
-          )}
-          {list.length > 0 && visible.length === 0 && (
-            <div className="empty">該当するコマンドがありません</div>
-          )}
-        </div>
-      </div>
+            <span className="muted small-text">{list.length} 件</span>
+          </div>
+
+          <div className="card cmd-card">
+            {editing === 'new' && form}
+            <div className="cmd-table">
+              <div className="cmd-row head">
+                <span>コマンド</span>
+                <span>内容</span>
+                <span />
+              </div>
+              {visible.map((c) =>
+                editing === c.id ? (
+                  <div key={c.id}>{form}</div>
+                ) : (
+                  <div key={c.id} className="cmd-row">
+                    <pre className="cmd-command">{c.command}</pre>
+                    <span className="cmd-desc">
+                      {c.description || <span className="muted">（説明なし）</span>}
+                    </span>
+                    <span className="cmd-actions">
+                      <CopyButton text={c.command} />
+                      <button
+                        className="btn-icon small"
+                        title="ターミナルに入力する（Enter は押しません）"
+                        onClick={() => onSendToTerminal(c.command)}
+                      >
+                        <SquareTerminal size={14} />
+                      </button>
+                      <button className="btn-icon small" title="編集" onClick={() => startEdit(c)}>
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        className="btn-icon small danger"
+                        title="削除"
+                        onClick={() => remove(c)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </span>
+                  </div>
+                )
+              )}
+              {loaded && list.length === 0 && editing !== 'new' && (
+                <div className="cmd-empty">
+                  <CommandIcon size={36} strokeWidth={1.4} />
+                  <p>まだコマンドが登録されていません</p>
+                  <div className="key-row">
+                    <button className="btn btn-primary" onClick={startNew}>
+                      <Plus size={16} /> コマンドを登録
+                    </button>
+                    <button className="btn" onClick={addSamples}>
+                      <Sparkles size={16} /> よく使うコマンドの例を追加
+                    </button>
+                  </div>
+                </div>
+              )}
+              {list.length > 0 && visible.length === 0 && (
+                <div className="empty">該当するコマンドがありません</div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }
