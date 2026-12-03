@@ -1,15 +1,16 @@
 /**
- * ワークフローの編集画面。キャンバスの上に、きっかけ → 手順を上から順に並べる (線は直線で固定)。
+ * ワークフローの編集画面。キャンバスの上に、きっかけ → 手順を左から右へ並べる (線は直線で固定)。
+ * 「並列」ブロックの中では、レーンごとに手順を同時に進められる。
  * 左の部品をクリック・ドラッグで追加し、右で選んだ部品の設定を変える
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
+  ArrowRight,
   Bell,
   CalendarClock,
   Check,
+  ChefHat,
   CircleAlert,
   Clock,
   Copy,
@@ -22,30 +23,41 @@ import {
   FolderPlus,
   FolderSync,
   GitCommitHorizontal,
+  GitFork,
   Hand,
   Pencil,
   Play,
   Plus,
   Power,
   Save,
+  ShieldCheck,
   SquareTerminal,
+  StepForward,
   Trash2,
   Upload,
   X,
-  Zap
+  Zap,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react'
 import {
+  allSteps,
   COND_FIELDS,
   FILE_KINDS,
+  isAutoTrigger,
+  recipeSteps,
   STEP_GROUPS,
   STEP_INFO,
   TRIGGER_INFO,
+  WEEKDAYS,
   condSummary,
   isGroup,
   stepSummary,
   type CondGroup,
   type CondRule,
   type FileEvent,
+  type Recipe,
+  type RunOptions,
   type Step,
   type StepType,
   type Trigger,
@@ -58,9 +70,12 @@ import {
 import { newStep, newTrigger, permsOf, problemsOf, RUN_LABEL, timeAgo } from '../lib/workflows'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { GateCards } from './WorkflowRunUI'
 
 const STEP_ICON: Record<StepType, typeof Zap> = {
   filter: Filter,
+  approve: ShieldCheck,
+  parallel: GitFork,
   wait: Clock,
   move: FolderInput,
   copy: Copy,
@@ -71,6 +86,7 @@ const STEP_ICON: Record<StepType, typeof Zap> = {
   gitCommit: GitCommitHorizontal,
   gitPush: Upload,
   gitPull: Download,
+  recipe: ChefHat,
   command: SquareTerminal,
   notify: Bell
 }
@@ -96,16 +112,85 @@ function triggerSummary(t: Trigger, folders: WatchFolder[]): string {
       const kinds = t.kinds.map((k) => FILE_KINDS.find((x) => x.id === k)?.label ?? k).join('・')
       return `${fname ?? '(フォルダ未選択)'} の${kinds || 'ファイル'}が${ev || '?'}${t.pattern ? `（${t.pattern}）` : ''}`
     }
-    case 'schedule':
+    case 'schedule': {
+      const days = t.weekdays?.length ? t.weekdays.map((d) => WEEKDAYS[d]).join('') + ' ' : '毎日 '
       return (
-        (t.mode === 'daily' ? `毎日 ${t.time}` : `${t.minutes} 分ごと`) +
+        (t.mode === 'daily' ? `${days}${t.time}` : `${t.minutes} 分ごと`) +
         (fname ? `・${fname}` : '')
       )
+    }
     case 'manual':
-      return fname ? `${fname} のファイルで` : 'ボタンで実行'
+      return t.inputs?.length
+        ? `入力: ${t.inputs.map((i) => i.label || i.key).join('・')}`
+        : fname
+          ? `${fname} のファイルで`
+          : 'ボタンで実行'
     case 'appStart':
       return fname ? `${fname} のファイルで` : '起動したとき'
   }
+}
+
+/* ---------------- 手順の木の操作 (一番上の列と、並列のレーン) ---------------- */
+
+/** 手順を置く場所。block があれば、その並列ブロックの lane 番目のレーン */
+interface Loc {
+  block?: string
+  lane?: number
+  index: number
+}
+
+function editList(steps: Step[], loc: Omit<Loc, 'index'>, fn: (l: Step[]) => Step[]): Step[] {
+  if (!loc.block) return fn(steps)
+  return steps.map((s) =>
+    s.id === loc.block && s.type === 'parallel'
+      ? { ...s, lanes: s.lanes.map((l, i) => (i === loc.lane ? fn(l) : l)) }
+      : s
+  )
+}
+
+function findLoc(steps: Step[], id: string): Loc | null {
+  const i = steps.findIndex((s) => s.id === id)
+  if (i >= 0) return { index: i }
+  for (const s of steps)
+    if (s.type === 'parallel')
+      for (let l = 0; l < s.lanes.length; l++) {
+        const j = s.lanes[l].findIndex((x) => x.id === id)
+        if (j >= 0) return { block: s.id, lane: l, index: j }
+      }
+  return null
+}
+
+function insertAt(steps: Step[], loc: Loc, step: Step): Step[] {
+  return editList(steps, loc, (l) => {
+    const next = [...l]
+    next.splice(Math.max(0, Math.min(l.length, loc.index)), 0, step)
+    return next
+  })
+}
+
+function removeStepById(steps: Step[], id: string): Step[] {
+  const loc = findLoc(steps, id)
+  if (!loc) return steps
+  return editList(steps, loc, (l) => l.filter((s) => s.id !== id))
+}
+
+function replaceStep(steps: Step[], s: Step): Step[] {
+  const loc = findLoc(steps, s.id)
+  if (!loc) return steps
+  return editList(steps, loc, (l) => l.map((x) => (x.id === s.id ? s : x)))
+}
+
+const sameList = (a: Loc, b: Loc): boolean => a.block === b.block && a.lane === b.lane
+
+/** id の手順を to へ動かす */
+function moveStepTo(steps: Step[], id: string, to: Loc): Step[] {
+  const from = findLoc(steps, id)
+  const s = allSteps(steps).find((x) => x.id === id)
+  if (!from || !s) return steps
+  if (s.type === 'parallel' && to.block) return steps // 並列の中に並列は置けない
+  if (to.block === id) return steps
+  const index = sameList(from, to) && to.index > from.index ? to.index - 1 : to.index
+  return insertAt(removeStepById(steps, id), { ...to, index }, s)
 }
 
 /* ---------------- 小さな部品 ---------------- */
@@ -184,7 +269,8 @@ function FolderInputBox({
   )
 }
 
-const VARS_HINT = '{{date}} {{time}} {{names}} {{count}} {{name}} {{folder}} が使えます'
+const VARS_HINT =
+  '{{date}} {{time}} {{names}} {{count}} {{name}} {{folder}} {{project}} {{input.名前}} が使えます'
 
 /* ---------------- 条件 ---------------- */
 
@@ -357,22 +443,24 @@ function GroupEditor({
 /* ---------------- 右の設定欄 ---------------- */
 
 function TriggerProps({
-  t,
+  w,
   onChange,
   folders,
   onAddFolder
 }: {
-  t: Trigger
-  onChange: (t: Trigger) => void
+  w: Workflow
+  onChange: (w: Workflow) => void
   folders: WatchFolder[]
   onAddFolder: () => Promise<string | null>
 }): React.JSX.Element {
+  const t = w.trigger
+  const set = (trigger: Trigger): void => onChange({ ...w, trigger })
   const folderSelect = (value: string | undefined, optional: boolean): React.JSX.Element => (
     <div className="wf-path">
       <select
         className="select"
         value={value ?? ''}
-        onChange={(e) => onChange({ ...t, folderId: e.target.value } as Trigger)}
+        onChange={(e) => set({ ...t, folderId: e.target.value } as Trigger)}
       >
         <option value="">{optional ? '使わない' : '選んでください'}</option>
         {folders.map((f) => (
@@ -386,7 +474,7 @@ function TriggerProps({
         title="監視フォルダを追加して選ぶ"
         onClick={async () => {
           const id = await onAddFolder()
-          if (id) onChange({ ...t, folderId: id } as Trigger)
+          if (id) set({ ...t, folderId: id } as Trigger)
         }}
       >
         <FolderPlus size={13} /> 追加
@@ -401,8 +489,9 @@ function TriggerProps({
             <button
               key={k}
               className={t.type === k ? 'on' : ''}
+              title={TRIGGER_INFO[k].desc}
               onClick={() =>
-                t.type !== k && onChange(newTrigger(k, 'folderId' in t ? (t.folderId ?? '') : ''))
+                t.type !== k && set(newTrigger(k, 'folderId' in t ? (t.folderId ?? '') : ''))
               }
             >
               {TRIGGER_INFO[k].label}
@@ -422,7 +511,7 @@ function TriggerProps({
                   key={e.id}
                   className={`chip-toggle ${t.events.includes(e.id) ? 'on' : ''}`}
                   onClick={() =>
-                    onChange({
+                    set({
                       ...t,
                       events: t.events.includes(e.id)
                         ? t.events.filter((x) => x !== e.id)
@@ -443,7 +532,7 @@ function TriggerProps({
                   className={`chip-toggle ${t.kinds.includes(k.id) ? 'on' : ''}`}
                   title={k.exts.join(', ')}
                   onClick={() =>
-                    onChange({
+                    set({
                       ...t,
                       kinds: t.kinds.includes(k.id)
                         ? t.kinds.filter((x) => x !== k.id)
@@ -460,14 +549,14 @@ function TriggerProps({
             <input
               className="input small"
               value={t.pattern}
-              onChange={(e) => onChange({ ...t, pattern: e.target.value })}
+              onChange={(e) => set({ ...t, pattern: e.target.value })}
             />
           </Field>
           <label className="wf-check">
             <input
               type="checkbox"
               checked={t.subfolders}
-              onChange={(e) => onChange({ ...t, subfolders: e.target.checked })}
+              onChange={(e) => set({ ...t, subfolders: e.target.checked })}
             />
             サブフォルダの中も見る
           </label>
@@ -475,7 +564,7 @@ function TriggerProps({
             <input
               type="checkbox"
               checked={t.whenClosed}
-              onChange={(e) => onChange({ ...t, whenClosed: e.target.checked })}
+              onChange={(e) => set({ ...t, whenClosed: e.target.checked })}
             />
             Office などで開いている間は待つ（閉じてから実行）
           </label>
@@ -489,9 +578,7 @@ function TriggerProps({
               min={1}
               max={3600}
               value={t.quietSec}
-              onChange={(e) =>
-                onChange({ ...t, quietSec: Math.max(1, Number(e.target.value) || 1) })
-              }
+              onChange={(e) => set({ ...t, quietSec: Math.max(1, Number(e.target.value) || 1) })}
             />
           </Field>
         </>
@@ -502,13 +589,13 @@ function TriggerProps({
             <div className="seg">
               <button
                 className={t.mode === 'daily' ? 'on' : ''}
-                onClick={() => onChange({ ...t, mode: 'daily' })}
+                onClick={() => set({ ...t, mode: 'daily' })}
               >
-                毎日
+                決まった時刻
               </button>
               <button
                 className={t.mode === 'interval' ? 'on' : ''}
-                onClick={() => onChange({ ...t, mode: 'interval' })}
+                onClick={() => set({ ...t, mode: 'interval' })}
               >
                 一定の間隔
               </button>
@@ -520,7 +607,7 @@ function TriggerProps({
                 className="input small num"
                 type="time"
                 value={t.time}
-                onChange={(e) => onChange({ ...t, time: e.target.value })}
+                onChange={(e) => set({ ...t, time: e.target.value })}
               />
             </Field>
           ) : (
@@ -530,13 +617,118 @@ function TriggerProps({
                 type="number"
                 min={1}
                 value={t.minutes}
-                onChange={(e) =>
-                  onChange({ ...t, minutes: Math.max(1, Number(e.target.value) || 1) })
-                }
+                onChange={(e) => set({ ...t, minutes: Math.max(1, Number(e.target.value) || 1) })}
               />
             </Field>
           )}
+          <Field label="曜日" hint="何も選ばなければ毎日">
+            <div className="wf-chips">
+              {WEEKDAYS.map((d, i) => {
+                const on = !!t.weekdays?.includes(i)
+                return (
+                  <button
+                    key={d}
+                    className={`chip-toggle ${on ? 'on' : ''}`}
+                    onClick={() =>
+                      set({
+                        ...t,
+                        weekdays: on
+                          ? (t.weekdays ?? []).filter((x) => x !== i)
+                          : [...(t.weekdays ?? []), i].sort()
+                      })
+                    }
+                  >
+                    {d}
+                  </button>
+                )
+              })}
+              <button
+                className="btn small"
+                onClick={() => set({ ...t, weekdays: [1, 2, 3, 4, 5] })}
+              >
+                平日
+              </button>
+            </div>
+          </Field>
+          <label className="wf-check">
+            <input
+              type="checkbox"
+              checked={!!t.catchUp}
+              onChange={(e) => set({ ...t, catchUp: e.target.checked })}
+            />
+            アプリを閉じていて逃した予定は、起動時に 1 回だけ実行する
+          </label>
         </>
+      )}
+      {t.type === 'manual' && (
+        <Field
+          label="実行するときに聞く項目"
+          hint="{{input.名前}} で手順の中で使えます（例: {{input.name}}）"
+        >
+          {(t.inputs ?? []).map((inp, i) => {
+            const setInp = (patch: Partial<typeof inp>): void =>
+              set({
+                ...t,
+                inputs: (t.inputs ?? []).map((x, j) => (j === i ? { ...x, ...patch } : x))
+              })
+            return (
+              <div key={i} className="wf-input-row">
+                <input
+                  className="input small"
+                  value={inp.key}
+                  placeholder="名前 (英数字)"
+                  onChange={(e) => setInp({ key: e.target.value })}
+                />
+                <input
+                  className="input small"
+                  value={inp.label}
+                  placeholder="表示名"
+                  onChange={(e) => setInp({ label: e.target.value })}
+                />
+                <select
+                  className="select"
+                  value={inp.kind}
+                  onChange={(e) => setInp({ kind: e.target.value as 'text' | 'folder' })}
+                >
+                  <option value="text">文字</option>
+                  <option value="folder">フォルダ</option>
+                </select>
+                <input
+                  className="input small"
+                  value={inp.default}
+                  placeholder="初期値"
+                  onChange={(e) => setInp({ default: e.target.value })}
+                />
+                <button
+                  className="btn-icon small ghost"
+                  title="この項目を消す"
+                  onClick={() => set({ ...t, inputs: (t.inputs ?? []).filter((_, j) => j !== i) })}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )
+          })}
+          <button
+            className="btn small"
+            onClick={() =>
+              set({
+                ...t,
+                inputs: [
+                  ...(t.inputs ?? []),
+                  {
+                    key: `value${(t.inputs?.length ?? 0) + 1}`,
+                    label: '',
+                    kind: 'text',
+                    default: ''
+                  }
+                ]
+              })
+            }
+          >
+            <Plus size={12} /> 項目を追加
+          </button>
+        </Field>
       )}
       {t.type !== 'file' && (
         <Field
@@ -546,22 +738,186 @@ function TriggerProps({
           {folderSelect(t.folderId, true)}
         </Field>
       )}
+      {isAutoTrigger(t) && (
+        <label className="wf-check wf-guard">
+          <input
+            type="checkbox"
+            checked={w.guard !== false}
+            onChange={(e) => onChange({ ...w, guard: e.target.checked })}
+          />
+          自動で動くとき、git push・コマンド実行・ごみ箱へ の前に承認を待つ
+        </label>
+      )}
     </>
   )
 }
 
-function StepProps({ s, onChange }: { s: Step; onChange: (s: Step) => void }): React.JSX.Element {
+function StepProps({
+  s,
+  onChange,
+  recipes,
+  onLane
+}: {
+  s: Step
+  onChange: (s: Step) => void
+  recipes: Recipe[]
+  onLane: (op: 'add' | 'remove', lane?: number) => void
+}): React.JSX.Element {
   switch (s.type) {
     case 'filter':
       return (
         <>
           <p className="muted small">
-            当てはまるファイルだけ次へ進みます。1
-            つも残らなければ、ここで止まります（履歴に理由が残ります）。
+            1 つも残らなければ、ここで終わります（履歴に理由が残ります）。
           </p>
           <GroupEditor g={s.cond} depth={0} onChange={(cond) => onChange({ ...s, cond })} />
+          <div className="wf-cond-preview muted small">
+            {condSummary(s.cond) || '条件がありません'}
+          </div>
         </>
       )
+    case 'approve':
+      return (
+        <>
+          <Field label="確認の文" hint={VARS_HINT}>
+            <input
+              className="input small"
+              value={s.message}
+              onChange={(e) => onChange({ ...s, message: e.target.value })}
+            />
+          </Field>
+          <Field label="待つ上限（分）" hint="0 なら、決めるまでずっと待ちます">
+            <input
+              className="input small num"
+              type="number"
+              min={0}
+              value={s.timeoutMin}
+              onChange={(e) =>
+                onChange({ ...s, timeoutMin: Math.max(0, Number(e.target.value) || 0) })
+              }
+            />
+          </Field>
+          {s.timeoutMin > 0 && (
+            <Field label="時間切れのとき">
+              <div className="seg">
+                <button
+                  className={s.onTimeout === 'stop' ? 'on' : ''}
+                  onClick={() => onChange({ ...s, onTimeout: 'stop' })}
+                >
+                  止める
+                </button>
+                <button
+                  className={s.onTimeout === 'continue' ? 'on' : ''}
+                  onClick={() => onChange({ ...s, onTimeout: 'continue' })}
+                >
+                  続ける
+                </button>
+              </div>
+            </Field>
+          )}
+          <p className="muted small">
+            待っている間は、通知とワークフロー画面のカードで「承認 / 却下」を選べます。
+          </p>
+        </>
+      )
+    case 'parallel':
+      return (
+        <>
+          <Field label="次へ進むのは">
+            <div className="seg">
+              <button
+                className={s.join === 'all' ? 'on' : ''}
+                onClick={() => onChange({ ...s, join: 'all' })}
+              >
+                すべて終わったら
+              </button>
+              <button
+                className={s.join === 'any' ? 'on' : ''}
+                onClick={() => onChange({ ...s, join: 'any' })}
+              >
+                どれか 1 つ成功したら
+              </button>
+            </div>
+          </Field>
+          <Field label={`レーン（${s.lanes.length} 本・最大 4 本）`}>
+            {s.lanes.map((l, i) => (
+              <div key={i} className="wf-lane-row">
+                <span>
+                  レーン {i + 1}:{' '}
+                  {l.length ? l.map((x) => STEP_INFO[x.type].label).join(' → ') : '空'}
+                </span>
+                {s.lanes.length > 2 && (
+                  <button
+                    className="btn-icon small ghost danger"
+                    title="このレーンを消す"
+                    onClick={() => onLane('remove', i)}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            ))}
+            <button
+              className="btn small"
+              disabled={s.lanes.length >= 4}
+              onClick={() => onLane('add')}
+            >
+              <Plus size={12} /> レーンを追加
+            </button>
+          </Field>
+          <p className="muted small">
+            各レーンには同じファイルが渡されます。同じリポジトリへの git
+            操作は自動で順番待ちになります。
+          </p>
+        </>
+      )
+    case 'recipe': {
+      const r = recipes.find((x) => x.id === s.recipeId)
+      return (
+        <>
+          <Field label="レシピ" hint="レシピは「レシピ」タブで作れます">
+            <select
+              className="select"
+              value={s.recipeId}
+              onChange={(e) => onChange({ ...s, recipeId: e.target.value })}
+            >
+              <option value="">選んでください</option>
+              {recipes.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="作る場所（親フォルダ）" hint="例: {{input.folder}}">
+            <FolderInputBox
+              value={s.parentDir}
+              onChange={(parentDir) => onChange({ ...s, parentDir })}
+            />
+          </Field>
+          <Field label="プロジェクト名" hint="例: {{input.name}}">
+            <input
+              className="input small"
+              value={s.name}
+              onChange={(e) => onChange({ ...s, name: e.target.value })}
+            />
+          </Field>
+          {r && (
+            <div className="wf-recipe-preview">
+              <div className="muted small">このレシピで行うこと</div>
+              <ol>
+                {recipeSteps(r).map((x, i) => (
+                  <li key={i}>{x}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+          <p className="muted small">
+            この後の git の手順は、作ったフォルダ（{'{{project}}'}）を自動で使います。
+          </p>
+        </>
+      )
+    }
     case 'wait':
       return (
         <Field label="待つ秒数">
@@ -585,7 +941,7 @@ function StepProps({ s, onChange }: { s: Step; onChange: (s: Step) => void }): R
           >
             <FolderInputBox value={s.dest} onChange={(dest) => onChange({ ...s, dest })} />
           </Field>
-          <Field label="その中のフォルダ（任意）" hint={`例: {{date}}（無ければ作ります）`}>
+          <Field label="その中のフォルダ（任意）" hint="例: {{date}}（無ければ作ります）">
             <input
               className="input small"
               value={s.subfolder}
@@ -641,7 +997,7 @@ function StepProps({ s, onChange }: { s: Step; onChange: (s: Step) => void }): R
     case 'gitCommit':
       return (
         <>
-          <Field label="リポジトリ" hint="空欄なら、ファイルのあるリポジトリを自動で探します">
+          <Field label="リポジトリ" hint="空欄なら、作ったプロジェクトかファイルのあるリポジトリ">
             <FolderInputBox
               value={s.repo}
               onChange={(repo) => onChange({ ...s, repo })}
@@ -676,7 +1032,7 @@ function StepProps({ s, onChange }: { s: Step; onChange: (s: Step) => void }): R
     case 'gitPush':
     case 'gitPull':
       return (
-        <Field label="リポジトリ" hint="空欄なら、ファイルのあるリポジトリを自動で探します">
+        <Field label="リポジトリ" hint="空欄なら、作ったプロジェクトかファイルのあるリポジトリ">
           <FolderInputBox
             value={s.repo}
             onChange={(repo) => onChange({ ...s, repo })}
@@ -698,7 +1054,7 @@ function StepProps({ s, onChange }: { s: Step; onChange: (s: Step) => void }): R
               onChange={(e) => onChange({ ...s, command: e.target.value })}
             />
           </Field>
-          <Field label="実行するフォルダ（任意）" hint="空欄なら監視フォルダ">
+          <Field label="実行するフォルダ（任意）" hint="空欄なら作ったプロジェクト・監視フォルダ">
             <FolderInputBox value={s.cwd} onChange={(cwd) => onChange({ ...s, cwd })} />
           </Field>
         </>
@@ -730,37 +1086,45 @@ function StepProps({ s, onChange }: { s: Step; onChange: (s: Step) => void }): R
 const DRAG_TYPE = 'application/x-filehub-step'
 
 function Slot({
-  index,
+  loc,
   onDropStep,
-  onAdd
+  onAdd,
+  label
 }: {
-  index: number
-  onDropStep: (index: number, data: string) => void
-  onAdd: (index: number) => void
+  loc: Loc
+  onDropStep: (loc: Loc, data: string) => void
+  onAdd: (loc: Loc) => void
+  label?: string
 }): React.JSX.Element {
   const [over, setOver] = useState(false)
   return (
     <div
-      className={`wf-slot ${over ? 'over' : ''}`}
+      className={`wf-slot ${over ? 'over' : ''} ${label ? 'empty' : ''}`}
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes(DRAG_TYPE)) return
         e.preventDefault()
+        e.stopPropagation()
         setOver(true)
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
+        e.stopPropagation()
         setOver(false)
         const d = e.dataTransfer.getData(DRAG_TYPE)
-        if (d) onDropStep(index, d)
+        if (d) onDropStep(loc, d)
       }}
     >
       <span className="wf-line" />
       <button
         className="wf-plus"
         title="ここに手順を追加（左の部品を選ぶか、ここへドラッグ）"
-        onClick={() => onAdd(index)}
+        onClick={(e) => {
+          e.stopPropagation()
+          onAdd(loc)
+        }}
       >
         <Plus size={12} />
+        {label && <span>{label}</span>}
       </button>
       <span className="wf-line" />
     </div>
@@ -772,7 +1136,8 @@ interface Props {
   state: WorkflowState | null
   runs: WorkflowRun[]
   onBack: () => void
-  onSaved: (w: Workflow) => void
+  /** 実行する (入力が必要ならフォームを出す) */
+  onLaunch: (w: Workflow, o: RunOptions) => void
 }
 
 export function WorkflowEditor({
@@ -780,55 +1145,91 @@ export function WorkflowEditor({
   state,
   runs,
   onBack,
-  onSaved
+  onLaunch
 }: Props): React.JSX.Element {
   const toast = useToast()
   const [w, setW] = useState<Workflow>(initial)
   const [dirty, setDirty] = useState(false)
   /** 'trigger' か手順の id */
   const [sel, setSel] = useState<string>('trigger')
-  /** 次に追加する位置 (null なら選んだ手順の後) */
-  const [insertAt, setInsertAt] = useState<number | null>(null)
-  const [busy, setBusy] = useState(false)
+  /** 次に追加する場所 */
+  const [insertLoc, setInsertLoc] = useState<Loc | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const canvasRef = useRef<HTMLDivElement>(null)
   const folders = state?.folders ?? []
+  const recipes = state?.recipes ?? []
   const problems = useMemo(() => problemsOf(w, state), [w, state])
   const saved = state?.workflows.find((x) => x.id === w.id)
   const myRuns = runs.filter((r) => r.workflowId === w.id)
   const last = myRuns[0]
+  const steps = allSteps(w.steps)
+
+  // Ctrl + ホイールで拡大・縮小
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent): void => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      setZoom((z) => Math.min(1.5, Math.max(0.5, Math.round((z - e.deltaY / 1000) * 100) / 100)))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   const update = (next: Workflow): void => {
     setW(next)
     setDirty(true)
   }
-  const setStep = (s: Step): void =>
-    update({ ...w, steps: w.steps.map((x) => (x.id === s.id ? s : x)) })
+  const setSteps = (s: Step[]): void => update({ ...w, steps: s })
 
-  const selIndex = w.steps.findIndex((s) => s.id === sel)
-  const insertStep = (type: StepType, at?: number): void => {
-    const i = at ?? insertAt ?? (selIndex >= 0 ? selIndex + 1 : w.steps.length)
-    const s = newStep(type)
-    const steps = [...w.steps]
-    steps.splice(Math.max(0, Math.min(steps.length, i)), 0, s)
-    update({ ...w, steps })
-    setSel(s.id)
-    setInsertAt(null)
+  /** 選んでいる手順の後ろ (無ければ一番後ろ) */
+  const defaultLoc = (): Loc => {
+    const loc = findLoc(w.steps, sel)
+    if (!loc) return { index: w.steps.length }
+    return { ...loc, index: loc.index + 1 }
   }
-  const moveStep = (id: string, to: number): void => {
-    const from = w.steps.findIndex((s) => s.id === id)
-    if (from < 0) return
-    const steps = [...w.steps]
-    const [s] = steps.splice(from, 1)
-    steps.splice(Math.max(0, Math.min(steps.length, to > from ? to - 1 : to)), 0, s)
-    update({ ...w, steps })
+  const insertStep = (type: StepType, at?: Loc): void => {
+    const loc = at ?? insertLoc ?? defaultLoc()
+    if (type === 'parallel' && loc.block) {
+      toast('info', '並列の中に並列は置けません')
+      return
+    }
+    const s = newStep(type)
+    setSteps(insertAt(w.steps, loc, s))
+    setSel(s.id)
+    setInsertLoc(null)
   }
   const removeStep = (id: string): void => {
-    const i = w.steps.findIndex((s) => s.id === id)
-    update({ ...w, steps: w.steps.filter((s) => s.id !== id) })
-    setSel(w.steps[i - 1]?.id ?? 'trigger')
+    setSteps(removeStepById(w.steps, id))
+    setSel('trigger')
   }
-  const onDropStep = (index: number, data: string): void => {
-    if (data.startsWith('new:')) insertStep(data.slice(4) as StepType, index)
-    else if (data.startsWith('move:')) moveStep(data.slice(5), index)
+  const shiftStep = (id: string, d: -1 | 1): void => {
+    const loc = findLoc(w.steps, id)
+    if (!loc) return
+    setSteps(moveStepTo(w.steps, id, { ...loc, index: loc.index + (d > 0 ? 2 : -1) }))
+  }
+  const onDropStep = (loc: Loc, data: string): void => {
+    if (data.startsWith('new:')) insertStep(data.slice(4) as StepType, loc)
+    else if (data.startsWith('move:')) {
+      const id = data.slice(5)
+      const s = steps.find((x) => x.id === id)
+      if (s?.type === 'parallel' && loc.block) return toast('info', '並列の中に並列は置けません')
+      setSteps(moveStepTo(w.steps, id, loc))
+    }
+  }
+  const editLanes = (block: string, op: 'add' | 'remove', lane?: number): void => {
+    setSteps(
+      w.steps.map((s) =>
+        s.id === block && s.type === 'parallel'
+          ? {
+              ...s,
+              lanes:
+                op === 'add' ? [...s.lanes, []].slice(0, 4) : s.lanes.filter((_, i) => i !== lane)
+            }
+          : s
+      )
+    )
   }
 
   const addFolder = async (): Promise<string | null> => {
@@ -851,7 +1252,6 @@ export function WorkflowEditor({
       await window.api.workflows.save(next)
       setW(next)
       setDirty(false)
-      onSaved(next)
       return next
     } catch (e) {
       toast('error', errorMessage(e))
@@ -859,35 +1259,177 @@ export function WorkflowEditor({
     }
   }
 
-  const run = async (dry: boolean): Promise<void> => {
-    if (dirty || !saved) {
-      const ok = await save()
-      if (!ok) return
-    }
-    setBusy(true)
-    try {
-      const r = await window.api.workflows.run(w.id, dry)
-      if (r.status === 'error')
-        toast('error', `${dry ? '試しに実行' : '実行'}: ${r.steps.at(-1)?.message ?? '失敗'}`)
-      else
-        toast(
-          'success',
-          `${dry ? '試しに実行しました（ファイルは変えていません）' : '実行しました'}: ${RUN_LABEL[r.status]}`
-        )
-    } catch (e) {
-      toast('error', errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
+  const run = async (o: RunOptions): Promise<void> => {
+    const ok = dirty || !saved ? await save() : w
+    if (ok) onLaunch(ok, o)
   }
 
-  // 前回の実行で、それぞれの手順がどうだったか (きっかけの記録を除いて手順と順に対応)
-  const stepStatus = (i: number): WorkflowRun['steps'][number] | undefined =>
-    last && last.steps[0]?.label === 'きっかけ' ? last.steps[i + 1] : undefined
+  // 前回の実行で、それぞれの手順がどうだったか
+  const lastLog = (id: string): WorkflowRun['steps'][number] | undefined =>
+    last ? [...last.steps].reverse().find((s) => s.stepId === id) : undefined
+  const waitingAt = new Set(
+    myRuns.flatMap((r) => (r.gates ?? []).map((g) => g.stepId).filter(Boolean) as string[])
+  )
 
-  const selected = w.steps.find((s) => s.id === sel)
+  const selected = steps.find((s) => s.id === sel)
   const TIcon = TRIGGER_ICON[w.trigger.type]
   const perms = permsOf(w)
+
+  const node = (s: Step, list: Step[], i: number): React.JSX.Element => {
+    const Icon = STEP_ICON[s.type]
+    const st = lastLog(s.id)
+    return (
+      <div
+        key={s.id}
+        className={`wf-node ${sel === s.id ? 'sel' : ''} ${problems.has(s.id) ? 'bad' : ''} t-${s.type} ${waitingAt.has(s.id) ? 'waiting' : ''}`}
+        draggable
+        onDragStart={(e) => {
+          e.stopPropagation()
+          e.dataTransfer.setData(DRAG_TYPE, `move:${s.id}`)
+          e.dataTransfer.effectAllowed = 'move'
+        }}
+        onClick={(e) => {
+          e.stopPropagation()
+          setSel(s.id)
+        }}
+      >
+        <span className="wf-node-icon">
+          <Icon size={15} />
+        </span>
+        <div className="wf-node-text">
+          <b>{STEP_INFO[s.type].label}</b>
+          <small>{stepSummary(s, recipes)}</small>
+        </div>
+        {problems.has(s.id) ? (
+          <span title={problems.get(s.id)}>
+            <CircleAlert size={14} className="wf-warn" />
+          </span>
+        ) : st ? (
+          <span className={`wf-dot ${st.status}`} title={`前回: ${st.message}`} />
+        ) : null}
+        <div className="wf-node-tools">
+          <button
+            className="btn-icon small ghost"
+            title="前へ"
+            disabled={i === 0}
+            onClick={(e) => {
+              e.stopPropagation()
+              shiftStep(s.id, -1)
+            }}
+          >
+            <ArrowLeft size={12} />
+          </button>
+          <button
+            className="btn-icon small ghost"
+            title="後ろへ"
+            disabled={i === list.length - 1}
+            onClick={(e) => {
+              e.stopPropagation()
+              shiftStep(s.id, 1)
+            }}
+          >
+            <ArrowRight size={12} />
+          </button>
+          <button
+            className="btn-icon small ghost danger"
+            title="消す"
+            onClick={(e) => {
+              e.stopPropagation()
+              removeStep(s.id)
+            }}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+        {s.type === 'filter' && <div className="wf-branch-note">当てはまらなければ終わり</div>}
+      </div>
+    )
+  }
+
+  /** 1 本の列 (一番上、またはレーン) を描く */
+  const row = (list: Step[], base: Omit<Loc, 'index'>): React.JSX.Element[] => {
+    const out: React.JSX.Element[] = [
+      <Slot
+        key="s0"
+        loc={{ ...base, index: 0 }}
+        onDropStep={onDropStep}
+        onAdd={setInsertLoc}
+        label={!list.length && base.block ? 'ここへ' : undefined}
+      />
+    ]
+    list.forEach((s, i) => {
+      if (s.type === 'parallel') {
+        const Icon = STEP_ICON.parallel
+        out.push(
+          <div
+            key={s.id}
+            className={`wf-par ${sel === s.id ? 'sel' : ''} ${problems.has(s.id) ? 'bad' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation()
+              setSel(s.id)
+            }}
+          >
+            <div
+              className="wf-par-head"
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(DRAG_TYPE, `move:${s.id}`)
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+            >
+              <Icon size={13} />
+              <b>並列</b>
+              <span className="muted small">
+                {s.join === 'all' ? 'すべて終わったら次へ' : 'どれか 1 つで次へ'}
+              </span>
+              {problems.has(s.id) && (
+                <span title={problems.get(s.id)}>
+                  <CircleAlert size={13} className="wf-warn" />
+                </span>
+              )}
+              <span className="spacer" />
+              <button
+                className="btn-icon small ghost"
+                title="レーンを追加"
+                disabled={s.lanes.length >= 4}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  editLanes(s.id, 'add')
+                }}
+              >
+                <Plus size={12} />
+              </button>
+              <button
+                className="btn-icon small ghost danger"
+                title="並列ブロックを消す（中の手順も消えます）"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  removeStep(s.id)
+                }}
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+            {s.lanes.map((lane, li) => (
+              <div key={li} className="wf-lane">
+                <span className="wf-lane-no">{li + 1}</span>
+                {row(lane, { block: s.id, lane: li })}
+              </div>
+            ))}
+          </div>
+        )
+      } else out.push(node(s, list, i))
+      out.push(
+        <Slot
+          key={`s${i + 1}`}
+          loc={{ ...base, index: i + 1 }}
+          onDropStep={onDropStep}
+          onAdd={setInsertLoc}
+        />
+      )
+    })
+    return out
+  }
 
   return (
     <div className="wf-editor">
@@ -910,7 +1452,7 @@ export function WorkflowEditor({
         />
         <Switch
           on={w.enabled}
-          title={w.enabled ? 'オン（保存すると反映）' : 'オフ'}
+          title={w.enabled ? 'オン' : 'オフ'}
           onChange={(on) => void save(on)}
         />
         <span className="muted small">{w.enabled ? '動作中' : '停止中'}</span>
@@ -918,17 +1460,20 @@ export function WorkflowEditor({
         <span className="spacer" />
         <button
           className="btn small"
-          disabled={busy}
-          onClick={() => void run(true)}
+          onClick={() => void run({ dry: true })}
           title="ファイルは変えずに、何をするかだけを確かめます"
         >
           <Eye size={13} /> 試しに実行
         </button>
         <button
           className="btn small"
-          disabled={busy || problems.size > 0}
-          onClick={() => void run(false)}
+          disabled={problems.size > 0}
+          onClick={() => void run({ stepMode: true })}
+          title="1 つずつ止まりながら実行します（実際に実行します）"
         >
+          <StepForward size={13} /> ステップ実行
+        </button>
+        <button className="btn small" disabled={problems.size > 0} onClick={() => void run({})}>
           <Play size={13} /> 今すぐ実行
         </button>
         <button
@@ -949,6 +1494,8 @@ export function WorkflowEditor({
           <Save size={13} /> 保存
         </button>
       </div>
+
+      <GateCards runs={runs} workflowId={w.id} />
 
       <div className="wf-body card">
         {/* 部品 */}
@@ -980,9 +1527,51 @@ export function WorkflowEditor({
           ))}
         </aside>
 
-        {/* キャンバス */}
-        <div className="wf-canvas" onClick={() => setInsertAt(null)}>
-          <div className="wf-column">
+        {/* キャンバス (左から右へ) */}
+        <div className="wf-canvas" ref={canvasRef} onClick={() => setInsertLoc(null)}>
+          <div className="wf-zoom">
+            <button
+              className="btn-icon small ghost"
+              title="縮小"
+              onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10))}
+            >
+              <ZoomOut size={13} />
+            </button>
+            <button
+              className="btn small ghost"
+              title="元の大きさ（Ctrl + ホイールでも変えられます）"
+              onClick={() => setZoom(1)}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              className="btn-icon small ghost"
+              title="拡大"
+              onClick={() => setZoom((z) => Math.min(1.5, Math.round((z + 0.1) * 10) / 10))}
+            >
+              <ZoomIn size={13} />
+            </button>
+          </div>
+          {insertLoc && (
+            <div className="wf-pick" onClick={(e) => e.stopPropagation()}>
+              <div className="muted small">
+                {insertLoc.block ? 'レーンに' : ''}追加する部品を選んでください
+              </div>
+              <div className="wf-pick-list">
+                {(Object.keys(STEP_INFO) as StepType[])
+                  .filter((t) => !(t === 'parallel' && insertLoc.block))
+                  .map((t) => {
+                    const Icon = STEP_ICON[t]
+                    return (
+                      <button key={t} className="wf-part" onClick={() => insertStep(t, insertLoc)}>
+                        <Icon size={13} /> {STEP_INFO[t].label}
+                      </button>
+                    )
+                  })}
+              </div>
+            </div>
+          )}
+          <div className="wf-flow-row" style={{ zoom }}>
             <div
               className={`wf-node trigger ${sel === 'trigger' ? 'sel' : ''} ${problems.has('trigger') ? 'bad' : ''}`}
               onClick={(e) => {
@@ -1004,105 +1593,16 @@ export function WorkflowEditor({
                 </span>
               )}
             </div>
-            {w.steps.map((s, i) => {
-              const Icon = STEP_ICON[s.type]
-              const st = stepStatus(i)
-              return (
-                <div key={s.id} className="wf-item">
-                  <Slot index={i} onDropStep={onDropStep} onAdd={(x) => setInsertAt(x)} />
-                  <div
-                    className={`wf-node ${sel === s.id ? 'sel' : ''} ${problems.has(s.id) ? 'bad' : ''} ${s.type === 'filter' ? 'filter' : ''}`}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData(DRAG_TYPE, `move:${s.id}`)
-                      e.dataTransfer.effectAllowed = 'move'
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setSel(s.id)
-                    }}
-                  >
-                    <span className="wf-node-icon">
-                      <Icon size={15} />
-                    </span>
-                    <div className="wf-node-text">
-                      <b>{STEP_INFO[s.type].label}</b>
-                      <small>{stepSummary(s)}</small>
-                    </div>
-                    {problems.has(s.id) ? (
-                      <span title={problems.get(s.id)}>
-                        <CircleAlert size={14} className="wf-warn" />
-                      </span>
-                    ) : st ? (
-                      <span className={`wf-dot ${st.status}`} title={`前回: ${st.message}`} />
-                    ) : null}
-                    <div className="wf-node-tools">
-                      <button
-                        className="btn-icon small ghost"
-                        title="上へ"
-                        disabled={i === 0}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          moveStep(s.id, i - 1)
-                        }}
-                      >
-                        <ArrowUp size={12} />
-                      </button>
-                      <button
-                        className="btn-icon small ghost"
-                        title="下へ"
-                        disabled={i === w.steps.length - 1}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          moveStep(s.id, i + 2)
-                        }}
-                      >
-                        <ArrowDown size={12} />
-                      </button>
-                      <button
-                        className="btn-icon small ghost danger"
-                        title="消す"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          removeStep(s.id)
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </div>
-                  {s.type === 'filter' && (
-                    <div className="wf-branch-note">当てはまらなければ ここで終わり</div>
-                  )}
-                </div>
-              )
-            })}
-            <Slot index={w.steps.length} onDropStep={onDropStep} onAdd={(x) => setInsertAt(x)} />
-            {insertAt !== null ? (
-              <div className="wf-pick" onClick={(e) => e.stopPropagation()}>
-                <div className="muted small">{insertAt + 1} 番目に追加する部品を選んでください</div>
-                <div className="wf-pick-list">
-                  {(Object.keys(STEP_INFO) as StepType[]).map((t) => {
-                    const Icon = STEP_ICON[t]
-                    return (
-                      <button key={t} className="wf-part" onClick={() => insertStep(t, insertAt)}>
-                        <Icon size={13} /> {STEP_INFO[t].label}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className={`wf-end ${problems.has('steps') ? 'bad' : ''}`}>
-                {w.steps.length ? (
-                  <>
-                    <Check size={12} /> 終わり
-                  </>
-                ) : (
-                  '左の部品をクリックして手順を追加'
-                )}
-              </div>
-            )}
+            {row(w.steps, {})}
+            <div className={`wf-end ${problems.has('steps') ? 'bad' : ''}`}>
+              {w.steps.length ? (
+                <>
+                  <Check size={12} /> 終わり
+                </>
+              ) : (
+                '左の部品をクリックして手順を追加'
+              )}
+            </div>
           </div>
         </div>
 
@@ -1113,12 +1613,7 @@ export function WorkflowEditor({
               <h4>
                 <TIcon size={14} /> きっかけ
               </h4>
-              <TriggerProps
-                t={w.trigger}
-                onChange={(trigger) => update({ ...w, trigger })}
-                folders={folders}
-                onAddFolder={addFolder}
-              />
+              <TriggerProps w={w} onChange={update} folders={folders} onAddFolder={addFolder} />
             </>
           ) : selected ? (
             <>
@@ -1130,12 +1625,12 @@ export function WorkflowEditor({
                 {STEP_INFO[selected.type].label}
               </h4>
               <p className="muted small">{STEP_INFO[selected.type].desc}</p>
-              <StepProps s={selected} onChange={setStep} />
-              {selected.type === 'filter' && (
-                <div className="wf-cond-preview muted small">
-                  {condSummary(selected.cond) || '条件がありません'}
-                </div>
-              )}
+              <StepProps
+                s={selected}
+                onChange={(s) => setSteps(replaceStep(w.steps, s))}
+                recipes={recipes}
+                onLane={(op, lane) => editLanes(selected.id, op, lane)}
+              />
             </>
           ) : (
             <p className="muted small">部品を選ぶと、ここで設定できます</p>
@@ -1167,7 +1662,9 @@ export function WorkflowEditor({
             <div className="wf-log-steps">
               {last.steps.map((s, i) => (
                 <span key={i} className={`wf-log-step ${s.status}`} title={s.message}>
-                  {s.status === 'ok' ? '✓' : s.status === 'error' ? '✕' : '–'} {s.label}
+                  {s.status === 'ok' ? '✓' : s.status === 'error' ? '✕' : '–'}{' '}
+                  {s.lane ? `[${s.lane}] ` : ''}
+                  {s.label}
                   <em>{s.message.split('\n')[0]}</em>
                 </span>
               ))}

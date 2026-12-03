@@ -2197,28 +2197,27 @@ code {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .wf-canvas {
+  position: relative;
   overflow: auto;
   background-color: var(--panel);
   background-image: radial-gradient(var(--line) 1px, transparent 1px);
   background-size: 16px 16px;
 }
-.wf-column {
-  width: 340px;
-  margin: 0 auto;
-  padding: 28px 0 60px;
+/* 左から右へ並べる列 */
+.wf-flow-row {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-}
-.wf-item {
-  display: flex;
-  flex-direction: column;
+  align-items: center;
+  width: max-content;
+  min-height: 100%;
+  padding: 40px 48px 40px 28px;
 }
 .wf-node {
   position: relative;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
+  width: 210px;
   padding: 10px 12px;
   border-radius: 11px;
   background: var(--card);
@@ -2245,8 +2244,24 @@ code {
 .wf-node.trigger {
   border-left: 3px solid var(--ok);
 }
-.wf-node.filter {
+.wf-node.t-filter {
   border-left: 3px solid var(--warn);
+}
+.wf-node.t-approve {
+  border-left: 3px solid var(--accent);
+}
+.wf-node.t-recipe {
+  border-left: 3px solid var(--accent-2);
+}
+.wf-node.waiting {
+  animation: wf-wait 1.4s ease-in-out infinite;
+}
+@keyframes wf-wait {
+  50% {
+    box-shadow:
+      var(--shadow),
+      0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
 }
 .wf-node-icon {
   flex: none;
@@ -2280,7 +2295,7 @@ code {
   display: none;
   position: absolute;
   right: 6px;
-  top: -12px;
+  top: -14px;
   background: var(--card);
   border-radius: 7px;
   box-shadow:
@@ -2309,51 +2324,113 @@ code {
   background: var(--danger);
 }
 .wf-branch-note {
-  align-self: flex-end;
-  margin: 3px 4px 0 0;
+  position: absolute;
+  left: 12px;
+  top: 100%;
+  margin-top: 4px;
   font-size: 10.5px;
   color: var(--warn);
+  white-space: nowrap;
 }
+/* つなぎ (横線 + 追加ボタン) */
 .wf-slot {
+  flex: none;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  height: 44px;
+  width: 44px;
+  align-self: center;
+}
+.wf-slot.empty {
+  width: 96px;
 }
 .wf-line {
   flex: 1;
-  width: 2px;
+  height: 2px;
+  min-width: 6px;
   background: var(--accent-2);
   opacity: 0.45;
 }
 .wf-plus {
-  display: grid;
-  place-items: center;
-  width: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 20px;
   height: 20px;
-  border-radius: 50%;
+  padding: 0 4px;
+  border-radius: 10px;
   background: var(--card);
   color: var(--muted);
+  font-size: 11px;
   box-shadow: 0 0 0 1px var(--line);
   opacity: 0.6;
 }
 .wf-slot:hover .wf-plus,
-.wf-slot.over .wf-plus {
+.wf-slot.over .wf-plus,
+.wf-slot.empty .wf-plus {
   opacity: 1;
   color: var(--text);
   box-shadow: 0 0 0 1px var(--accent);
 }
 .wf-slot.over {
-  height: 64px;
+  width: 84px;
 }
 .wf-slot.over .wf-plus {
-  width: 100%;
+  height: 38px;
+  min-width: 40px;
   border-radius: 9px;
-  height: 30px;
   background: var(--accent-soft);
 }
+/* 並列ブロック */
+.wf-par {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 10px 10px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  box-shadow: 0 0 0 1px var(--line);
+  border-left: 3px solid var(--accent-2);
+  border-right: 3px solid var(--accent-2);
+}
+.wf-par.sel {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.wf-par.bad {
+  box-shadow: 0 0 0 1.5px var(--warn);
+}
+.wf-par-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0 2px;
+  font-size: 12px;
+  cursor: grab;
+}
+.wf-lane {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.wf-lane-no {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--card-2);
+}
 .wf-end {
-  align-self: center;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2363,11 +2440,35 @@ code {
   color: var(--muted);
   background: var(--card);
   box-shadow: 0 0 0 1px var(--line);
+  white-space: nowrap;
 }
 .wf-end.bad {
   color: var(--warn);
 }
+.wf-zoom {
+  position: sticky;
+  top: 8px;
+  left: calc(100% - 128px);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  float: right;
+  margin: 8px 8px 0 0;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow:
+    var(--shadow-sm),
+    0 0 0 1px var(--line);
+}
 .wf-pick {
+  position: sticky;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  width: min(440px, calc(100% - 16px));
+  margin: 8px;
   padding: 10px;
   border-radius: 11px;
   background: var(--card);
@@ -2377,7 +2478,7 @@ code {
 }
 .wf-pick-list {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: 4px;
   margin-top: 8px;
 }
@@ -2523,4 +2624,176 @@ code {
 }
 .wf-log {
   padding-right: 92px;
+}
+
+/* ---------------- ワークフロー: 承認・実行制御・レシピ ---------------- */
+
+.wf-gates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wf-gate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+}
+.wf-gate.guard {
+  border-left-color: var(--warn);
+}
+.wf-gate.step {
+  border-left-color: var(--accent-2);
+}
+.wf-gate-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wf-gate-kind {
+  color: var(--muted);
+}
+.wf-input-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 28px;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--line);
+}
+.wf-input-row > button {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+.wf-guard {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--card));
+}
+.wf-recipe-preview {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--card-2);
+  font-size: 12px;
+}
+.wf-recipe-preview ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  word-break: break-all;
+}
+.wf-lane-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.wf-lane-row span {
+  flex: 1;
+}
+.wf-lane-tag {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: var(--card-2);
+  color: var(--muted);
+}
+.wf-run-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.wf-run-dialog {
+  width: min(460px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+}
+.wf-run-dialog .modal-head,
+.wf-run-dialog .modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wf-run-dialog h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 14.5px;
+}
+.wf-status.waiting {
+  color: var(--accent);
+}
+.wf-status.stopped {
+  color: var(--muted);
+}
+
+.rc-page {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 10px;
+}
+.rc-list,
+.rc-detail {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rc-templates {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.rc-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  text-align: left;
+}
+.rc-item:hover {
+  background: var(--card-2);
+}
+.rc-item.on {
+  background: var(--accent-soft);
+}
+.rc-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 14px;
+  align-items: start;
+}
+.rc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.rc-file {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
 }

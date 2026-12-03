@@ -12,6 +12,8 @@ import {
   Play,
   Plus,
   Star,
+  StepForward,
+  ChefHat,
   Trash2,
   Upload,
   Workflow as WorkflowIcon,
@@ -19,6 +21,8 @@ import {
 } from 'lucide-react'
 import type { Workflow, WorkflowRun, WorkflowState } from '../../../shared/workflow'
 import { WorkflowEditor, Switch } from '../components/WorkflowEditor'
+import { GateCards, RunList, useRunLauncher } from '../components/WorkflowRunUI'
+import { RecipesTab } from '../components/RecipeEditor'
 import {
   blankWorkflow,
   flowLine,
@@ -34,58 +38,9 @@ import { usePlaces } from '../lib/places'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
 
-type Tab = 'flows' | 'folders' | 'runs'
+type Tab = 'flows' | 'recipes' | 'folders' | 'runs'
 
 const short = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
-
-function RunList({
-  runs,
-  state
-}: {
-  runs: WorkflowRun[]
-  state: WorkflowState | null
-}): React.JSX.Element {
-  const [open, setOpen] = useState<string | null>(null)
-  if (!runs.length) return <div className="empty">まだ実行の記録はありません</div>
-  return (
-    <div className="wf-runs">
-      {runs.map((r) => (
-        <div key={r.id} className={`wf-run ${open === r.id ? 'open' : ''}`}>
-          <button className="wf-run-head" onClick={() => setOpen(open === r.id ? null : r.id)}>
-            <span className={`wf-status ${r.status}`}>{RUN_LABEL[r.status]}</span>
-            <b>{state?.workflows.find((w) => w.id === r.workflowId)?.name ?? r.name}</b>
-            {r.dryRun && <span className="badge">試し</span>}
-            <span className="muted small">{r.cause}</span>
-            <span className="spacer" />
-            <span className="muted small">
-              {new Date(r.startedAt).toLocaleString()}
-              {r.endedAt ? `・${((r.endedAt - r.startedAt) / 1000).toFixed(1)} 秒` : ''}
-            </span>
-          </button>
-          {open === r.id && (
-            <div className="wf-run-body">
-              {r.steps.map((s, i) => (
-                <div key={i} className={`wf-run-step ${s.status}`}>
-                  <span className="wf-run-mark">
-                    {s.status === 'ok' ? '✓' : s.status === 'error' ? '✕' : '–'}
-                  </span>
-                  <b>{s.label}</b>
-                  <pre>{s.message}</pre>
-                  <span className="muted small">{s.ms ? `${s.ms} ms` : ''}</span>
-                </div>
-              ))}
-              {r.files.length > 0 && (
-                <div className="muted small wf-run-files">
-                  対象: {r.files.map(short).join(', ')}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  )
-}
 
 function Folders({ state }: { state: WorkflowState }): React.JSX.Element {
   const toast = useToast()
@@ -203,17 +158,19 @@ export function WorkflowsPage(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('flows')
   const [editing, setEditing] = useState<Workflow | null>(null)
   const [showTemplates, setShowTemplates] = useState(false)
+  const { launch, dialog } = useRunLauncher()
 
   if (editing)
     return (
       <div className="page wf-page">
+        {dialog}
         <WorkflowEditor
           key={editing.id}
           initial={editing}
           state={state}
           runs={runs}
           onBack={() => setEditing(null)}
-          onSaved={() => {}}
+          onLaunch={launch}
         />
       </div>
     )
@@ -241,6 +198,9 @@ export function WorkflowsPage(): React.JSX.Element {
         <div className="seg">
           <button className={tab === 'flows' ? 'on' : ''} onClick={() => setTab('flows')}>
             <WorkflowIcon size={13} /> 一覧
+          </button>
+          <button className={tab === 'recipes' ? 'on' : ''} onClick={() => setTab('recipes')}>
+            <ChefHat size={13} /> レシピ
           </button>
           <button className={tab === 'folders' ? 'on' : ''} onClick={() => setTab('folders')}>
             <FolderSync size={13} /> 監視フォルダ
@@ -285,7 +245,9 @@ export function WorkflowsPage(): React.JSX.Element {
         )}
       </div>
 
+      {dialog}
       <div className="wf-scroll">
+        <GateCards runs={runs} />
         {tab === 'flows' && (
           <>
             {showTemplates && (
@@ -370,17 +332,7 @@ export function WorkflowsPage(): React.JSX.Element {
                         <button
                           className="btn-icon small ghost"
                           title="試しに実行（ファイルは変えない）"
-                          onClick={() =>
-                            window.api.workflows
-                              .run(w.id, true)
-                              .then((x) =>
-                                toast(
-                                  'info',
-                                  `試しに実行: ${RUN_LABEL[x.status]}（実行履歴に詳細）`
-                                )
-                              )
-                              .catch((e) => toast('error', errorMessage(e)))
-                          }
+                          onClick={() => launch(w, { dry: true })}
                         >
                           <Eye size={14} />
                         </button>
@@ -388,19 +340,17 @@ export function WorkflowsPage(): React.JSX.Element {
                           className="btn-icon small ghost"
                           title="今すぐ実行"
                           disabled={bad.size > 0}
-                          onClick={() =>
-                            window.api.workflows
-                              .run(w.id, false)
-                              .then((x) =>
-                                toast(
-                                  x.status === 'error' ? 'error' : 'success',
-                                  `実行: ${RUN_LABEL[x.status]}`
-                                )
-                              )
-                              .catch((e) => toast('error', errorMessage(e)))
-                          }
+                          onClick={() => launch(w)}
                         >
                           <Play size={14} />
+                        </button>
+                        <button
+                          className="btn-icon small ghost"
+                          title="ステップ実行（1 つずつ止まりながら）"
+                          disabled={bad.size > 0}
+                          onClick={() => launch(w, { stepMode: true })}
+                        >
+                          <StepForward size={14} />
                         </button>
                         <button
                           className="btn-icon small ghost"
@@ -456,6 +406,15 @@ export function WorkflowsPage(): React.JSX.Element {
               )}
             </div>
           </>
+        )}
+        {tab === 'recipes' && state && (
+          <RecipesTab
+            state={state}
+            onUseInWorkflow={(w) => {
+              toast('info', '手動で実行するワークフローを作りました。保存してから実行してください')
+              setEditing(w)
+            }}
+          />
         )}
         {tab === 'folders' && state && <Folders state={state} />}
         {tab === 'runs' && (

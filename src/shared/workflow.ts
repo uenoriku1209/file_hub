@@ -1,4 +1,6 @@
-// ワークフロー (きっかけ → 手順を上から順に) の共通定義。メイン / レンダラー両方から使う
+// ワークフロー (きっかけ → 手順を左から右へ。並列ブロックで枝分かれ) の共通定義。
+// メイン / レンダラー両方から使う
+import type { AppTemplate, PackageManager } from './devenv'
 
 /* ---------------- 監視フォルダ ---------------- */
 
@@ -74,6 +76,14 @@ export function kindOfExt(ext: string): string | null {
 
 export type FileEvent = 'add' | 'change' | 'remove'
 
+/** 手動で実行するときに聞く項目 ({{input.key}} で使える) */
+export interface RunInput {
+  key: string
+  label: string
+  kind: 'text' | 'folder'
+  default: string
+}
+
 export type Trigger =
   | {
       type: 'file'
@@ -95,12 +105,19 @@ export type Trigger =
       mode: 'interval' | 'daily'
       minutes: number
       time: string
+      /** 動かす曜日 (0=日〜6=土)。空なら毎日 */
+      weekdays?: number[]
+      /** アプリを閉じていて逃した予定を、起動時に 1 回だけ実行する */
+      catchUp?: boolean
       folderId?: string
     }
-  | { type: 'manual'; folderId?: string }
+  | { type: 'manual'; folderId?: string; inputs?: RunInput[] }
   | { type: 'appStart'; folderId?: string }
 
 export type TriggerType = Trigger['type']
+
+/** 自動で動くきっかけか (手動以外) */
+export const isAutoTrigger = (t: Trigger): boolean => t.type !== 'manual'
 
 /* ---------------- 条件 ---------------- */
 
@@ -137,8 +154,36 @@ export type Step =
   | { id: string; type: 'command'; command: string; cwd: string }
   | { id: string; type: 'notify'; title: string; body: string }
   | { id: string; type: 'wait'; sec: number }
+  | {
+      id: string
+      type: 'approve'
+      message: string
+      /** 待つ上限 (分)。0 なら無制限 */
+      timeoutMin: number
+      onTimeout: 'stop' | 'continue'
+    }
+  | {
+      id: string
+      type: 'recipe'
+      recipeId: string
+      /** 作る場所 (親フォルダ) */
+      parentDir: string
+      /** プロジェクト名 */
+      name: string
+    }
+  | {
+      id: string
+      type: 'parallel'
+      /** それぞれのレーンの手順 (並列の中に並列は置けない) */
+      lanes: Step[][]
+      /** all: すべて終わったら次へ / any: どれか 1 つ成功したら次へ */
+      join: 'all' | 'any'
+    }
 
 export type StepType = Step['type']
+
+/** 自動で動くとき、前に承認を挟む手順 */
+export const DANGER_STEPS: StepType[] = ['gitPush', 'command', 'trash']
 
 export interface Workflow {
   id: string
@@ -147,6 +192,8 @@ export interface Workflow {
   version: 1
   trigger: Trigger
   steps: Step[]
+  /** 自動で動くとき、危険な手順 (push・コマンド・ごみ箱) の前に承認を挟む (既定: オン) */
+  guard?: boolean
   updatedAt: number
 }
 
@@ -157,17 +204,106 @@ export interface WorkflowExport {
   workflow: Omit<Workflow, 'id' | 'enabled' | 'updatedAt'>
   /** 監視フォルダのパス (読み込み先の PC に合わせて選び直す) */
   folderPath?: string
+  /** 使っているレシピ (一緒に共有する) */
+  recipes?: Recipe[]
+}
+
+/** すべての手順 (並列の中も) */
+export function allSteps(steps: Step[]): Step[] {
+  return steps.flatMap((s) => (s.type === 'parallel' ? [s, ...s.lanes.flat()] : [s]))
+}
+
+/* ---------------- レシピ (開発環境の作り方) ---------------- */
+
+export interface Recipe {
+  id: string
+  name: string
+  description: string
+  /** python: uv のプロジェクト / app: Node のひな形 / empty: 空のフォルダ */
+  base: 'python' | 'app' | 'empty'
+  /** python: "3.12" など */
+  python: string
+  layout: 'app' | 'lib'
+  /** app: ひな形 */
+  template: AppTemplate
+  manager: PackageManager
+  /** 最初に入れるライブラリ */
+  packages: string[]
+  /** 開発用のライブラリ */
+  devPackages: string[]
+  /** 追加のファイル ({{name}} が使える) */
+  files: { path: string; content: string }[]
+  git: {
+    init: boolean
+    /** 最初のコミットを作る */
+    firstCommit: boolean
+    /** リモートの URL ({{name}} が使える)。空なら登録しない (push は別の手順で) */
+    remoteUrl: string
+  }
+  /** .devcontainer/devcontainer.json を作る (Docker で環境を揃える) */
+  devcontainer: boolean
+  /** 最後に実行するコマンド (1 行 1 つ) */
+  commands: string[]
+  updatedAt: number
+}
+
+export interface RecipeExport {
+  format: 'filehub-recipe'
+  version: 1
+  recipe: Omit<Recipe, 'id' | 'updatedAt'>
+}
+
+/** レシピで行うこと (画面の表示用) */
+export function recipeSteps(r: Recipe): string[] {
+  const out: string[] = []
+  if (r.base === 'python') out.push(`uv で Python ${r.python} のプロジェクトを作る`)
+  else if (r.base === 'app') out.push(`${r.template} のひな形を作る（${r.manager}）`)
+  else out.push('フォルダを作る')
+  if (r.packages.length) out.push(`ライブラリ: ${r.packages.join(' ')}`)
+  if (r.devPackages.length) out.push(`開発用: ${r.devPackages.join(' ')}`)
+  if (r.files.length) out.push(`ファイル: ${r.files.map((f) => f.path).join(', ')}`)
+  if (r.devcontainer) out.push('devcontainer.json を作る')
+  for (const c of r.commands) if (c.trim()) out.push(`$ ${c.trim()}`)
+  if (r.git.init) out.push('git init')
+  if (r.git.init && r.git.firstCommit) out.push('最初のコミット')
+  if (r.git.init && r.git.remoteUrl.trim()) out.push(`リモート登録: ${r.git.remoteUrl}`)
+  return out
 }
 
 /* ---------------- 実行履歴 ---------------- */
 
-export type RunStatus = 'running' | 'ok' | 'error' | 'skipped'
+export type RunStatus = 'running' | 'waiting' | 'ok' | 'error' | 'skipped' | 'stopped'
 
 export interface RunStepLog {
   label: string
   status: 'ok' | 'error' | 'skipped'
   message: string
   ms: number
+  /** どの手順か (編集画面で手順ごとに結果を出す) */
+  stepId?: string
+  /** 一番上の手順の番号 (途中から再実行に使う) */
+  index?: number
+  /** 並列の中ならレーンの番号 (1 から) */
+  lane?: number
+}
+
+/** 承認・ステップ実行で止まっているところ */
+export interface RunGate {
+  id: string
+  kind: 'approve' | 'guard' | 'step'
+  label: string
+  message: string
+  since: number
+  /** この時刻を過ぎたら自動で決める */
+  deadline?: number
+  stepId?: string
+}
+
+/** 各手順に渡したもの (途中から再実行に使う) */
+export interface RunSnapshot {
+  files: string[]
+  removed: string[]
+  inputs: Record<string, string>
 }
 
 export interface WorkflowRun {
@@ -177,19 +313,35 @@ export interface WorkflowRun {
   /** 何がきっかけか (人に見せる文) */
   cause: string
   dryRun: boolean
+  stepMode?: boolean
   startedAt: number
   endedAt?: number
   status: RunStatus
   steps: RunStepLog[]
   /** 対象になったファイル (最初の数件) */
   files: string[]
+  /** 止まって待っているところ */
+  gates?: RunGate[]
+  /** 一番上の手順の番号 → その手順に渡したもの */
+  snaps?: Record<number, RunSnapshot>
 }
+
+export type GateDecision = 'ok' | 'stop' | 'all'
 
 export interface WorkflowState {
   folders: WatchFolder[]
   workflows: Workflow[]
+  recipes: Recipe[]
   /** 今動いている監視フォルダの id */
   watching: string[]
+}
+
+export interface RunOptions {
+  dry?: boolean
+  /** 1 手順ずつ止めながら実行する */
+  stepMode?: boolean
+  /** 手動の入力 */
+  inputs?: Record<string, string>
 }
 
 /* ---------------- 部品の一覧 (画面の表示用) ---------------- */
@@ -197,15 +349,19 @@ export interface WorkflowState {
 export const TRIGGER_INFO: Record<TriggerType, { label: string; desc: string }> = {
   file: { label: 'ファイルの変化', desc: '監視フォルダで追加・変更されたとき' },
   schedule: { label: '時刻・間隔', desc: '毎日決まった時刻・一定の間隔で' },
-  manual: { label: '手動', desc: '「今すぐ実行」を押したとき' },
+  manual: { label: '手動のみ', desc: 'ボタン・丸ボタンから実行したときだけ' },
   appStart: { label: 'アプリ起動時', desc: 'File Hub を開いたとき' }
 }
 
+type Group = 'flow' | 'file' | 'git' | 'dev' | 'other'
+
 export const STEP_INFO: Record<
   StepType,
-  { label: string; group: 'flow' | 'file' | 'git' | 'other'; desc: string; perm?: string }
+  { label: string; group: Group; desc: string; perm?: string }
 > = {
   filter: { label: '条件', group: 'flow', desc: '当てはまるファイルだけ先へ進める' },
+  approve: { label: '承認を待つ', group: 'flow', desc: '承認されるまで止めて待つ' },
+  parallel: { label: '並列', group: 'flow', desc: 'いくつかの流れを同時に進める' },
   wait: { label: '待つ', group: 'flow', desc: '指定した秒数だけ待つ' },
   move: { label: '移動', group: 'file', desc: 'フォルダへ移す', perm: 'ファイルの移動' },
   copy: {
@@ -251,6 +407,12 @@ export const STEP_INFO: Record<
     desc: 'リモートから取り込む',
     perm: 'ネットワーク (git pull)'
   },
+  recipe: {
+    label: 'レシピで環境を作る',
+    group: 'dev',
+    desc: 'レシピどおりに開発環境を作る',
+    perm: 'プロジェクトの作成 (パッケージのダウンロード)'
+  },
   command: {
     label: 'コマンド実行',
     group: 'other',
@@ -260,10 +422,11 @@ export const STEP_INFO: Record<
   notify: { label: '通知', group: 'other', desc: 'デスクトップに通知を出す' }
 }
 
-export const STEP_GROUPS: { id: 'flow' | 'file' | 'git' | 'other'; label: string }[] = [
+export const STEP_GROUPS: { id: Group; label: string }[] = [
   { id: 'flow', label: '流れ' },
   { id: 'file', label: 'ファイル' },
   { id: 'git', label: 'Git' },
+  { id: 'dev', label: '開発環境' },
   { id: 'other', label: 'その他' }
 ]
 
@@ -353,13 +516,15 @@ export const COND_FIELDS: {
   }
 ]
 
+export const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土']
+
 /** 文中の {{名前}} を置き換える */
 export function fillTemplate(t: string, vars: Record<string, string>): string {
   return t.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, k: string) => (k in vars ? vars[k] : m))
 }
 
-/** 手順・きっかけの一行説明 */
-export function stepSummary(s: Step): string {
+/** 手順の一行説明 */
+export function stepSummary(s: Step, recipes: Recipe[] = []): string {
   switch (s.type) {
     case 'filter':
       return condSummary(s.cond) || '条件なし'
@@ -385,6 +550,12 @@ export function stepSummary(s: Step): string {
       return s.title || '(未指定)'
     case 'wait':
       return `${s.sec} 秒`
+    case 'approve':
+      return (s.message || '承認を待つ') + (s.timeoutMin ? `（${s.timeoutMin} 分まで）` : '')
+    case 'recipe':
+      return recipes.find((r) => r.id === s.recipeId)?.name ?? '(レシピ未選択)'
+    case 'parallel':
+      return `${s.lanes.length} レーン・${s.join === 'all' ? 'すべて終わったら次へ' : 'どれか 1 つで次へ'}`
   }
 }
 

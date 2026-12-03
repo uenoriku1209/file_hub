@@ -23,7 +23,15 @@ import type {
   ProjectOptions,
   UvInstallMethod
 } from '../shared/devenv'
-import type { WatchFolder, Workflow, WorkflowRun, WorkflowState } from '../shared/workflow'
+import type {
+  GateDecision,
+  Recipe,
+  RunOptions,
+  WatchFolder,
+  Workflow,
+  WorkflowRun,
+  WorkflowState
+} from '../shared/workflow'
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from '../shared/pdf'
 import type {
   ArchiveListing,
@@ -190,9 +198,18 @@ const api: Api = {
     remove: (id: string) => call<WorkflowState>('wf:delete', id),
     setEnabled: (id: string, on: boolean) => call<WorkflowState>('wf:enable', id, on),
     saveFolders: (list: WatchFolder[]) => call<WorkflowState>('wf:folders', list),
-    run: (id: string, dry: boolean) => call<WorkflowRun>('wf:run', id, dry),
+    run: (id: string, o?: RunOptions) => call<WorkflowRun>('wf:run', id, o),
+    rerun: (runId: string, index: number, stepMode?: boolean) =>
+      call<WorkflowRun>('wf:rerun', runId, index, stepMode),
+    decide: (runId: string, gateId: string, d: GateDecision) =>
+      call<void>('wf:decide', runId, gateId, d),
+    cancel: (runId: string) => call<void>('wf:cancel', runId),
     exportFile: (id: string) => call<string | null>('wf:export', id),
     importFile: () => call<Workflow | null>('wf:import'),
+    saveRecipe: (r: Recipe) => call<WorkflowState>('wf:saveRecipe', r),
+    removeRecipe: (id: string) => call<WorkflowState>('wf:deleteRecipe', id),
+    exportRecipe: (id: string) => call<string | null>('wf:exportRecipe', id),
+    importRecipe: () => call<Recipe | null>('wf:importRecipe'),
     onState: (cb: (s: WorkflowState) => void) => {
       const l = (_: unknown, s: WorkflowState): void => cb(s)
       ipcRenderer.on('wf:state', l)
@@ -202,6 +219,11 @@ const api: Api = {
       const l = (_: unknown, r: WorkflowRun[]): void => cb(r)
       ipcRenderer.on('wf:runs', l)
       return () => ipcRenderer.removeListener('wf:runs', l)
+    },
+    onOpen: (cb: (runId: string) => void) => {
+      const l = (_: unknown, id: string): void => cb(id)
+      ipcRenderer.on('wf:open', l)
+      return () => ipcRenderer.removeListener('wf:open', l)
     }
   }
 }

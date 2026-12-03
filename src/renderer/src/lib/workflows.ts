@@ -1,8 +1,10 @@
 /** ワークフロー画面で使う状態・ひな形 */
 import { useEffect, useState } from 'react'
 import {
+  allSteps,
   STEP_INFO,
   TRIGGER_INFO,
+  type Recipe,
   type Step,
   type StepType,
   type Trigger,
@@ -14,7 +16,7 @@ import {
 
 export const newId = (): string => Math.random().toString(36).slice(2, 10)
 
-/** メインプロセスの状態 (監視フォルダ・ワークフロー・実行履歴) を受け取り続ける */
+/** メインプロセスの状態 (監視フォルダ・ワークフロー・レシピ・実行履歴) を受け取り続ける */
 export function useWorkflowData(): {
   state: WorkflowState | null
   runs: WorkflowRun[]
@@ -50,9 +52,17 @@ export function newTrigger(type: TriggerType, folderId = ''): Trigger {
         whenClosed: true
       }
     case 'schedule':
-      return { type, mode: 'daily', minutes: 60, time: '23:00', folderId }
+      return {
+        type,
+        mode: 'daily',
+        minutes: 60,
+        time: '23:00',
+        weekdays: [],
+        catchUp: false,
+        folderId
+      }
     case 'manual':
-      return { type, folderId }
+      return { type, folderId, inputs: [] }
     case 'appStart':
       return { type, folderId }
   }
@@ -89,6 +99,12 @@ export function newStep(type: StepType): Step {
       return { id, type, title: '{{workflow}}', body: '{{count}} 件を処理しました' }
     case 'wait':
       return { id, type, sec: 10 }
+    case 'approve':
+      return { id, type, message: '続けてよいですか？', timeoutMin: 0, onTimeout: 'stop' }
+    case 'recipe':
+      return { id, type, recipeId: '', parentDir: '{{input.folder}}', name: '{{input.name}}' }
+    case 'parallel':
+      return { id, type, lanes: [[], []], join: 'all' }
   }
 }
 
@@ -100,6 +116,7 @@ export function blankWorkflow(name = '新しいワークフロー'): Workflow {
     version: 1,
     trigger: newTrigger('file'),
     steps: [],
+    guard: true,
     updatedAt: Date.now()
   }
 }
@@ -132,7 +149,12 @@ export const TEMPLATES: { id: string; label: string; desc: string; make: () => W
     desc: '保存して閉じた Word を、PDF より新しいときだけ変換する',
     make: () => ({
       ...blankWorkflow('Word を閉じたら PDF に'),
-      trigger: { ...newTrigger('file'), kinds: ['word'], quietSec: 5, whenClosed: true } as Trigger,
+      trigger: {
+        ...newTrigger('file'),
+        kinds: ['word'],
+        quietSec: 5,
+        whenClosed: true
+      } as Trigger,
       steps: [
         {
           id: newId(),
@@ -152,11 +174,11 @@ export const TEMPLATES: { id: string; label: string; desc: string; make: () => W
   },
   {
     id: 'backup',
-    label: '毎晩 zip でバックアップ',
-    desc: '決まった時刻にフォルダのファイルを zip にまとめる',
+    label: '平日の夜に zip でバックアップ',
+    desc: '月〜金の決まった時刻に、フォルダのファイルを zip にまとめる',
     make: () => ({
-      ...blankWorkflow('毎晩 zip でバックアップ'),
-      trigger: newTrigger('schedule'),
+      ...blankWorkflow('平日の夜に zip でバックアップ'),
+      trigger: { ...newTrigger('schedule'), weekdays: [1, 2, 3, 4, 5], catchUp: true } as Trigger,
       steps: [{ ...newStep('zip'), dest: 'backup' } as Step, newStep('notify')]
     })
   },
@@ -178,32 +200,134 @@ export const TEMPLATES: { id: string; label: string; desc: string; make: () => W
   }
 ]
 
-/** 設定が足りないところ */
+/* ---------------- レシピ ---------------- */
+
+export function blankRecipe(name = '新しいレシピ'): Recipe {
+  return {
+    id: newId(),
+    name,
+    description: '',
+    base: 'python',
+    python: '3.12',
+    layout: 'app',
+    template: 'vite-react-ts',
+    manager: 'npm',
+    packages: [],
+    devPackages: [],
+    files: [{ path: 'README.md', content: '# {{name}}\n' }],
+    git: { init: true, firstCommit: true, remoteUrl: '' },
+    devcontainer: false,
+    commands: [],
+    updatedAt: Date.now()
+  }
+}
+
+export const RECIPE_TEMPLATES: { label: string; make: () => Recipe }[] = [
+  {
+    label: 'Python（uv）+ データ分析',
+    make: () => ({
+      ...blankRecipe('Python データ分析'),
+      description: 'pandas・matplotlib 入り。uv で版を固定',
+      packages: ['pandas', 'matplotlib'],
+      devPackages: ['ruff', 'pytest']
+    })
+  },
+  {
+    label: 'Vite + React（TypeScript）',
+    make: () => ({
+      ...blankRecipe('Vite + React'),
+      base: 'app',
+      template: 'vite-react-ts',
+      description: 'Web アプリの定番構成'
+    })
+  },
+  {
+    label: '空のフォルダ + git',
+    make: () => ({
+      ...blankRecipe('空のリポジトリ'),
+      base: 'empty',
+      description: 'README と .gitignore だけ'
+    })
+  }
+]
+
+/** レシピから「手動で実行する環境構築ワークフロー」を作る (push は承認のあと) */
+export function workflowFromRecipe(r: Recipe): Workflow {
+  const steps: Step[] = [
+    { ...newStep('recipe'), recipeId: r.id } as Step,
+    {
+      ...newStep('notify'),
+      title: '{{workflow}}',
+      body: '{{project}} を作りました'
+    } as Step
+  ]
+  if (r.git.init && r.git.remoteUrl.trim())
+    steps.splice(
+      1,
+      0,
+      { ...newStep('approve'), message: '{{project}} をリモートへ push してよいですか？' } as Step,
+      newStep('gitPush')
+    )
+  return {
+    ...blankWorkflow(`${r.name} で環境を作る`),
+    trigger: {
+      type: 'manual',
+      inputs: [
+        { key: 'name', label: 'プロジェクト名', kind: 'text', default: 'my-project' },
+        { key: 'folder', label: '作る場所', kind: 'folder', default: '' }
+      ]
+    },
+    steps
+  }
+}
+
+/* ---------------- 確認 ---------------- */
+
+/** 設定が足りないところ (key: 'trigger' / 'steps' / 手順の id) */
 export function problemsOf(w: Workflow, state: WorkflowState | null): Map<string, string> {
   const p = new Map<string, string>()
   const t = w.trigger
   const hasFolder = (id?: string): boolean => !!id && !!state?.folders.some((f) => f.id === id)
   if (t.type === 'file' && !hasFolder(t.folderId)) p.set('trigger', '監視フォルダを選んでください')
   if (t.type === 'file' && !t.events.length) p.set('trigger', '変化の種類を 1 つ以上選んでください')
-  for (const s of w.steps) {
+  if (t.type === 'manual' && t.inputs?.some((i) => !/^\w+$/.test(i.key)))
+    p.set('trigger', '入力の名前は英数字にしてください')
+  for (const s of allSteps(w.steps)) {
     if ((s.type === 'move' || s.type === 'copy') && !s.dest.trim())
       p.set(s.id, `${STEP_INFO[s.type].label}先のフォルダを指定してください`)
     if (s.type === 'command' && !s.command.trim()) p.set(s.id, 'コマンドを入力してください')
     if (s.type === 'filter' && !s.cond.rules.length) p.set(s.id, '条件を追加してください')
+    if (s.type === 'recipe' && !state?.recipes.some((r) => r.id === s.recipeId))
+      p.set(s.id, 'レシピを選んでください')
+    if (s.type === 'recipe' && (!s.parentDir.trim() || !s.name.trim()))
+      p.set(s.id, '作る場所とプロジェクト名を指定してください')
+    if (s.type === 'parallel' && s.lanes.filter((l) => l.length).length < 2)
+      p.set(s.id, '2 つ以上のレーンに手順を入れてください')
   }
   if (!w.steps.length) p.set('steps', '手順を 1 つ以上追加してください')
   return p
 }
 
 export function flowLine(w: Workflow): string {
-  return [TRIGGER_INFO[w.trigger.type].label, ...w.steps.map((s) => STEP_INFO[s.type].label)].join(
-    ' → '
-  )
+  return [
+    TRIGGER_INFO[w.trigger.type].label,
+    ...w.steps.map((s) =>
+      s.type === 'parallel'
+        ? `[${s.lanes.map((l) => l.map((x) => STEP_INFO[x.type].label).join('→') || '空').join(' | ')}]`
+        : STEP_INFO[s.type].label
+    )
+  ].join(' → ')
 }
 
-/** パーミッション (読み込んだワークフローが何をするか) */
+/** 何をするワークフローか (読み込み時に見せる) */
 export function permsOf(w: Workflow): string[] {
-  return [...new Set(w.steps.map((s) => STEP_INFO[s.type].perm).filter(Boolean) as string[])]
+  return [
+    ...new Set(
+      allSteps(w.steps)
+        .map((s) => STEP_INFO[s.type].perm)
+        .filter(Boolean) as string[]
+    )
+  ]
 }
 
 export function timeAgo(t: number): string {
@@ -216,7 +340,13 @@ export function timeAgo(t: number): string {
 
 export const RUN_LABEL: Record<WorkflowRun['status'], string> = {
   running: '実行中',
+  waiting: '待機中',
   ok: '成功',
   error: '失敗',
-  skipped: '対象なし'
+  skipped: '対象なし',
+  stopped: '中止'
 }
+
+/** 手動で実行するときに入力を聞く必要があるか */
+export const needsInputs = (w: Workflow): boolean =>
+  w.trigger.type === 'manual' && !!w.trigger.inputs?.length

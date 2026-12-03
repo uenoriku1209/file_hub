@@ -105,6 +105,9 @@ function Shell(): React.JSX.Element {
     if (bg && fg) window.api.setTitleBarColors(toHex(bg), toHex(fg))
   }, [theme, colors])
 
+  // 承認待ちの通知をクリックしたら、ワークフロー画面へ
+  useEffect(() => window.api.workflows.onOpen(() => setPage('workflows')), [])
+
   useEffect(() => {
     store.set('page', page)
     if (page === 'office' || page === 'code') setLastBrowser(page)

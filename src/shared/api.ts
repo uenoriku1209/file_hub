@@ -30,7 +30,15 @@ import type {
   AiSearchHit,
   AiSettings
 } from './ai'
-import type { WatchFolder, Workflow, WorkflowRun, WorkflowState } from './workflow'
+import type {
+  GateDecision,
+  Recipe,
+  RunOptions,
+  WatchFolder,
+  Workflow,
+  WorkflowRun,
+  WorkflowState
+} from './workflow'
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from './pdf'
 
 /** プリロードからレンダラーに公開する API */
@@ -161,12 +169,23 @@ export interface Api {
     remove(id: string): Promise<WorkflowState>
     setEnabled(id: string, on: boolean): Promise<WorkflowState>
     saveFolders(list: WatchFolder[]): Promise<WorkflowState>
-    /** 今すぐ実行 (dry: 試しに実行。ファイルは変えない) */
-    run(id: string, dry: boolean): Promise<WorkflowRun>
+    /** 手動で実行する (始まったらすぐ返る。dry: 試しに実行 / stepMode: 1 手順ずつ) */
+    run(id: string, o?: RunOptions): Promise<WorkflowRun>
+    /** 前の実行の index 番目の手順から実行し直す */
+    rerun(runId: string, index: number, stepMode?: boolean): Promise<WorkflowRun>
+    /** 承認 / 却下 / 最後まで */
+    decide(runId: string, gateId: string, d: GateDecision): Promise<void>
+    cancel(runId: string): Promise<void>
     /** 書き出したファイルのパス (やめたら null) */
     exportFile(id: string): Promise<string | null>
     importFile(): Promise<Workflow | null>
+    saveRecipe(r: Recipe): Promise<WorkflowState>
+    removeRecipe(id: string): Promise<WorkflowState>
+    exportRecipe(id: string): Promise<string | null>
+    importRecipe(): Promise<Recipe | null>
     onState(cb: (s: WorkflowState) => void): () => void
     onRuns(cb: (r: WorkflowRun[]) => void): () => void
+    /** 通知が押された (ワークフロー画面を開く) */
+    onOpen(cb: (runId: string) => void): () => void
   }
 }

@@ -45,17 +45,32 @@ import { watchDir, unwatchDir } from './watch'
 import { inspectKeyFile } from './keyInfo'
 import { listPlaces } from './places'
 import {
+  cancelRun,
+  decideGate,
+  deleteRecipe,
   deleteWorkflow,
+  exportRecipe,
   exportWorkflow,
   getState as getWorkflowState,
+  importRecipe,
   importWorkflow,
   listRuns,
+  rerunFrom,
   runNow,
   saveFolders,
+  saveRecipe,
   saveWorkflow,
   setEnabled
 } from './workflows'
-import type { WatchFolder, Workflow, WorkflowExport } from '../shared/workflow'
+import type {
+  GateDecision,
+  Recipe,
+  RecipeExport,
+  RunOptions,
+  WatchFolder,
+  Workflow,
+  WorkflowExport
+} from '../shared/workflow'
 import {
   aiOrganize,
   aiSearch,
@@ -212,35 +227,64 @@ export function registerIpc(): void {
   ipcMain.on('ai:cancel', (_e, job: string) => cancelAiJob(job))
 
   /* ---------- ワークフロー ---------- */
+  const saveJson = async (
+    e: Electron.IpcMainInvokeEvent,
+    title: string,
+    name: string,
+    ext: string,
+    body: unknown
+  ): Promise<string | null> => {
+    const win = BrowserWindow.fromWebContents(e.sender)!
+    const r = await dialog.showSaveDialog(win, {
+      title,
+      defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_')}.${ext}.json`,
+      filters: [{ name: 'File Hub', extensions: ['json'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    await fs.writeFile(r.filePath, JSON.stringify(body, null, 2), 'utf8')
+    return r.filePath
+  }
+  const openJson = async (e: Electron.IpcMainInvokeEvent, title: string): Promise<unknown> => {
+    const win = BrowserWindow.fromWebContents(e.sender)!
+    const r = await dialog.showOpenDialog(win, {
+      title,
+      properties: ['openFile'],
+      filters: [{ name: 'File Hub', extensions: ['json'] }]
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    return JSON.parse(await fs.readFile(r.filePaths[0], 'utf8'))
+  }
   handle('wf:state', () => getWorkflowState())
   handle('wf:runs', (_e, id?: string) => listRuns(id))
   handle('wf:save', (_e, w: Workflow) => saveWorkflow(w))
   handle('wf:delete', (_e, id: string) => deleteWorkflow(id))
   handle('wf:enable', (_e, id: string, on: boolean) => setEnabled(id, on))
   handle('wf:folders', (_e, list: WatchFolder[]) => saveFolders(list))
-  handle('wf:run', (_e, id: string, dry: boolean) => runNow(id, dry))
-  handle('wf:export', async (e, id: string) => {
+  handle('wf:run', (_e, id: string, o?: RunOptions) => runNow(id, o ?? {}))
+  handle('wf:rerun', (_e, runId: string, index: number, stepMode?: boolean) =>
+    rerunFrom(runId, index, !!stepMode)
+  )
+  handle('wf:decide', (_e, runId: string, gateId: string, d: GateDecision) =>
+    decideGate(runId, gateId, d)
+  )
+  handle('wf:cancel', (_e, runId: string) => cancelRun(runId))
+  handle('wf:export', (e, id: string) => {
     const x = exportWorkflow(id)
-    const win = BrowserWindow.fromWebContents(e.sender)!
-    const r = await dialog.showSaveDialog(win, {
-      title: 'ワークフローを書き出す',
-      defaultPath: `${x.workflow.name.replace(/[\\/:*?"<>|]/g, '_')}.flow.json`,
-      filters: [{ name: 'File Hub ワークフロー', extensions: ['json'] }]
-    })
-    if (r.canceled || !r.filePath) return null
-    await fs.writeFile(r.filePath, JSON.stringify(x, null, 2), 'utf8')
-    return r.filePath
+    return saveJson(e, 'ワークフローを書き出す', x.workflow.name, 'flow', x)
   })
   handle('wf:import', async (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)!
-    const r = await dialog.showOpenDialog(win, {
-      title: 'ワークフローを読み込む',
-      properties: ['openFile'],
-      filters: [{ name: 'File Hub ワークフロー', extensions: ['json'] }]
-    })
-    if (r.canceled || !r.filePaths[0]) return null
-    const x = JSON.parse(await fs.readFile(r.filePaths[0], 'utf8')) as WorkflowExport
-    return importWorkflow(x)
+    const x = await openJson(e, 'ワークフローを読み込む')
+    return x ? importWorkflow(x as WorkflowExport) : null
+  })
+  handle('wf:saveRecipe', (_e, r: Recipe) => saveRecipe(r))
+  handle('wf:deleteRecipe', (_e, id: string) => deleteRecipe(id))
+  handle('wf:exportRecipe', (e, id: string) => {
+    const x = exportRecipe(id)
+    return saveJson(e, 'レシピを書き出す', x.recipe.name, 'recipe', x)
+  })
+  handle('wf:importRecipe', async (e) => {
+    const x = await openJson(e, 'レシピを読み込む')
+    return x ? importRecipe(x as RecipeExport) : null
   })
 
   /* ---------- コマンド一覧 ---------- */

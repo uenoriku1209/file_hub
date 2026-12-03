@@ -1,9 +1,10 @@
 /**
  * ワークフローの実行エンジン。アプリを開いている間だけ動く。
- * 監視フォルダの変化・時刻・手動などのきっかけで、手順を上から順に実行する
+ * 監視フォルダの変化・時刻・手動などのきっかけで、手順を左から順に実行する。
+ * 並列ブロックではレーンを同時に進め、承認・ステップ実行では止まって画面からの指示を待つ
  */
 import { app, BrowserWindow, Notification } from 'electron'
-import { spawn } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { watch, existsSync, promises as fs, type FSWatcher } from 'fs'
 import { homedir } from 'os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'path'
@@ -16,17 +17,27 @@ import {
   uniquePath
 } from './fileManage'
 import { convertToPdf } from './pdfConvert'
-import { gitCommit, gitPull, gitPush, gitStatus } from './git'
+import { gitAddRemote, gitCommit, gitPull, gitPush, gitStatus } from './git'
+import { createProject, packageAction } from './devenv'
 import { pdfKindOf } from '../shared/pdf'
+import type { DevLog } from '../shared/devenv'
 import {
+  allSteps,
   COND_FIELDS,
+  DANGER_STEPS,
   fillTemplate,
   isGroup,
   kindOfExt,
   STEP_INFO,
+  WEEKDAYS,
   type CondGroup,
   type CondRule,
   type FileEvent,
+  type GateDecision,
+  type Recipe,
+  type RecipeExport,
+  type RunGate,
+  type RunOptions,
   type RunStepLog,
   type Step,
   type Trigger,
@@ -42,6 +53,7 @@ import {
 interface Saved {
   folders: WatchFolder[]
   workflows: Workflow[]
+  recipes: Recipe[]
   /** 最後に動いていた時刻 (起動時の取りこぼし処理に使う) */
   lastActive?: number
 }
@@ -50,28 +62,31 @@ const dataFile = (): string => join(app.getPath('userData'), 'workflows.json')
 const runsFile = (): string => join(app.getPath('userData'), 'workflow-runs.json')
 const MAX_RUNS = 300
 
-let data: Saved = { folders: [], workflows: [] }
+let data: Saved = { folders: [], workflows: [], recipes: [] }
 let runs: WorkflowRun[] = []
 let started = false
+
+const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
 
 async function loadAll(): Promise<void> {
   try {
     const v = JSON.parse(await fs.readFile(dataFile(), 'utf8')) as Partial<Saved>
     data = {
-      folders: Array.isArray(v.folders) ? v.folders : [],
-      workflows: Array.isArray(v.workflows) ? v.workflows : [],
+      folders: arr(v.folders),
+      workflows: arr(v.workflows),
+      recipes: arr(v.recipes),
       lastActive: typeof v.lastActive === 'number' ? v.lastActive : undefined
     }
   } catch {
-    data = { folders: [], workflows: [] }
+    data = { folders: [], workflows: [], recipes: [] }
   }
   try {
-    const v = JSON.parse(await fs.readFile(runsFile(), 'utf8'))
-    runs = Array.isArray(v) ? v : []
-    // 前回終了時に動いていたものは中断扱い
+    runs = arr(JSON.parse(await fs.readFile(runsFile(), 'utf8')))
+    // 前回終了時に動いていた・待っていたものは中断扱い
     for (const r of runs)
-      if (r.status === 'running') {
-        r.status = 'error'
+      if (r.status === 'running' || r.status === 'waiting') {
+        r.status = 'stopped'
+        r.gates = []
         r.steps.push({ label: '中断', status: 'error', message: 'アプリが終了しました', ms: 0 })
       }
   } catch {
@@ -100,10 +115,23 @@ function broadcast(channel: string, payload: unknown): void {
 }
 
 export function getState(): WorkflowState {
-  return { folders: data.folders, workflows: data.workflows, watching: [...watchers.keys()] }
+  return {
+    folders: data.folders,
+    workflows: data.workflows,
+    recipes: data.recipes,
+    watching: [...watchers.keys()]
+  }
 }
 const pushState = (): void => broadcast('wf:state', getState())
-const pushRuns = (): void => broadcast('wf:runs', runs.slice(0, 100))
+let runsTimer: NodeJS.Timeout | null = null
+/** 画面へ実行履歴を送る (まとめて送る) */
+function pushRuns(): void {
+  if (runsTimer) return
+  runsTimer = setTimeout(() => {
+    runsTimer = null
+    broadcast('wf:runs', runs.slice(0, 100))
+  }, 60)
+}
 
 export const listRuns = (workflowId?: string): WorkflowRun[] =>
   (workflowId ? runs.filter((r) => r.workflowId === workflowId) : runs).slice(0, 100)
@@ -198,18 +226,43 @@ function matchesTrigger(t: Extract<Trigger, { type: 'file' }>, root: string, p: 
 /* ---------------- 自分が起こした変化 (ループ防止) ---------------- */
 
 const selfTouched = new Map<string, number>()
+/** この中の変化はすべて自分のもの (レシピで作ったフォルダなど) */
+const selfTrees = new Map<string, number>()
 function markSelf(paths: string[]): void {
   const until = Date.now() + 8000
   for (const p of paths) selfTouched.set(norm(p), until)
 }
+function markSelfTree(dir: string, ms = 60_000): void {
+  selfTrees.set(norm(dir), Date.now() + ms)
+}
 function isSelf(p: string): boolean {
-  const t = selfTouched.get(norm(p))
+  const n = norm(p)
+  const now = Date.now()
+  for (const [d, until] of selfTrees) {
+    if (until < now) selfTrees.delete(d)
+    else if (n === d || n.startsWith(d + sep)) return true
+  }
+  const t = selfTouched.get(n)
   if (t === undefined) return false
-  if (t < Date.now()) {
-    selfTouched.delete(norm(p))
+  if (t < now) {
+    selfTouched.delete(n)
     return false
   }
   return true
+}
+
+/* ---------------- 順番待ち (同じリポジトリへの git 操作など) ---------------- */
+
+const locks = new Map<string, Promise<unknown>>()
+async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve()
+  const next = prev.catch(() => {}).then(fn)
+  locks.set(key, next)
+  try {
+    return await next
+  } finally {
+    if (locks.get(key) === next) locks.delete(key)
+  }
 }
 
 /* ---------------- フォルダの監視 ---------------- */
@@ -245,7 +298,7 @@ function reconcileWatchers(): void {
     const f = folderOf(id)!
     try {
       const w = watch(f.path, { recursive: true, persistent: false })
-      w.on('change', (type, name) => onFsEvent(f.id, String(type), String(name ?? '')))
+      w.on('change', (type, name) => void onFsEvent(f.id, String(type), String(name ?? '')))
       w.on('error', () => {
         w.close()
         watchers.delete(id)
@@ -279,6 +332,7 @@ async function onFsEvent(folderId: string, type: string, name: string): Promise<
   for (const w of data.workflows) {
     const t = w.trigger
     if (!w.enabled || t.type !== 'file' || t.folderId !== folderId) continue
+    if (!t.events.includes(ev) && !(ev === 'change' && t.events.includes('add'))) continue
     if (!matchesTrigger(t, f.path, full)) continue
     const p = pending.get(w.id) ?? { files: new Map(), timer: null }
     pending.set(w.id, p)
@@ -324,6 +378,9 @@ async function flush(wid: string): Promise<void> {
   }
   if (running.has(wid)) return // 終わったらもう一度呼ばれる
   const t = w.trigger
+  // 「変更」だけを見ないときは、追加のあとの変更以外を落とす
+  for (const [f, e] of p.files) if (!t.events.includes(e)) p.files.delete(f)
+  if (!p.files.size) return void pending.delete(wid)
   const live = [...p.files].filter(([, e]) => e !== 'remove').map(([f]) => f)
   // 書き込み途中でないか (サイズが変わらないか)
   const a = await sizes(live)
@@ -342,7 +399,7 @@ async function flush(wid: string): Promise<void> {
     files: files.filter(([, e]) => e !== 'remove').map(([f]) => f),
     removed: files.filter(([, e]) => e === 'remove').map(([f]) => f),
     cause: `${n} 件のファイルが${word}`,
-    dry: false
+    auto: true
   })
 }
 
@@ -350,6 +407,9 @@ async function flush(wid: string): Promise<void> {
 
 let clock: NodeJS.Timeout | null = null
 const lastTick = new Map<string, number>()
+
+const dayOk = (t: Extract<Trigger, { type: 'schedule' }>, d = new Date()): boolean =>
+  !t.weekdays?.length || t.weekdays.includes(d.getDay())
 
 function tick(): void {
   const now = new Date()
@@ -362,16 +422,33 @@ function tick(): void {
       if (!last) lastTick.set(w.id, Date.now())
       else if (Date.now() - last >= ms) {
         lastTick.set(w.id, Date.now())
-        void runFromFolder(w, `${t.minutes} 分ごと`)
+        if (dayOk(t)) void runFromFolder(w, `${t.minutes} 分ごと`)
       }
     } else {
       const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`
-      if (hm === t.time && Date.now() - last > 61_000) {
+      if (hm === t.time && Date.now() - last > 61_000 && dayOk(t)) {
         lastTick.set(w.id, Date.now())
         void runFromFolder(w, `毎日 ${t.time}`)
       }
     }
   }
+}
+
+/** 閉じていた間に逃した予定 (起動時に 1 回だけ) */
+function missedSchedule(t: Extract<Trigger, { type: 'schedule' }>, since: number): boolean {
+  if (!t.catchUp || !since) return false
+  const now = Date.now()
+  if (t.mode === 'interval') return now - since >= Math.max(1, t.minutes) * 60_000
+  const [h, m] = t.time.split(':').map(Number)
+  // since から今までの間に、予定の時刻 (動かす曜日) があったか
+  const d = new Date(since)
+  d.setSeconds(0, 0)
+  for (let i = 0; i < 8; i++) {
+    const at = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i, h, m).getTime()
+    if (at > now) break
+    if (at > since && dayOk(t, new Date(at))) return true
+  }
+  return false
 }
 
 /** フォルダ直下のファイル (時刻・手動・起動時のきっかけ用) */
@@ -385,10 +462,14 @@ async function filesIn(folderId?: string, limit = 500): Promise<string[]> {
     .map((d) => join(f.path, d.name))
 }
 
-async function runFromFolder(w: Workflow, cause: string, dry = false): Promise<WorkflowRun> {
+async function runFromFolder(
+  w: Workflow,
+  cause: string,
+  o: RunOptions & { auto?: boolean } = {}
+): Promise<WorkflowRun> {
   const t = w.trigger
   const files = t.type === 'file' ? [] : await filesIn(t.folderId)
-  return runWorkflow(w, { files, removed: [], cause, dry })
+  return runWorkflow(w, { ...o, files, removed: [], cause, auto: o.auto ?? true })
 }
 
 /* ---------------- 条件 ---------------- */
@@ -406,18 +487,13 @@ function ruleLabel(r: CondRule): string {
   return `${f?.label ?? r.field} ${r.value} ${op} に当てはまらない`
 }
 
-const WEEK = ['日', '月', '火', '水', '木', '金', '土']
-
 async function evalRule(r: CondRule, file: string | null, ctx: RunCtx): Promise<boolean> {
   const list = r.value
     .split(/[,、\s]+/)
     .map((s) => s.trim().toLowerCase().replace(/^\./, ''))
     .filter(Boolean)
   const neg = r.op === 'not'
-  if (r.field === 'weekday') {
-    const d = WEEK[new Date().getDay()]
-    return list.includes(d) !== neg
-  }
+  if (r.field === 'weekday') return list.includes(WEEKDAYS[new Date().getDay()]) !== neg
   if (r.field === 'hour') {
     const h = new Date().getHours()
     const v = Number(r.value)
@@ -486,46 +562,134 @@ async function evalGroup(g: CondGroup, file: string | null, ctx: RunCtx): Promis
   return g.mode === 'all' ? { ok: true } : { ok: false, why: firstWhy ?? 'どれにも当てはまらない' }
 }
 
-/* ---------------- 手順の実行 ---------------- */
+/* ---------------- 実行の状態 ---------------- */
 
-interface RunInput {
+interface StartInput {
   files: string[]
   removed: string[]
   cause: string
-  dry: boolean
+  dry?: boolean
+  /** 自動のきっかけで動いたか (危険な手順の前に承認を挟む) */
+  auto: boolean
+  stepMode?: boolean
+  inputs?: Record<string, string>
+  /** この番号の手順から始める (途中から再実行) */
+  startIndex?: number
+}
+
+/** レーンをまたいで共有する、実行全体の制御 */
+interface RunControl {
+  cancelled: boolean
+  stepMode: boolean
 }
 
 interface RunCtx {
   wf: Workflow
+  run: WorkflowRun
+  ctl: RunControl
   files: string[]
   removed: string[]
   /** 動かした・作ったファイル (git の対象に含める) */
   touched: Set<string>
   dry: boolean
+  auto: boolean
+  inputs: Record<string, string>
+  /** レシピで作ったフォルダ */
+  project?: string
   folder?: WatchFolder
   /** 後の手順で使う出力先 (「出力より新しい」の判定用) */
   outDirs: string[]
+  lane?: number
 }
 
 interface StepResult {
   message: string
+  /** 条件に当てはまらず、ここで終わり */
   stop?: boolean
-  skipped?: boolean
+  /** 却下・中止 */
+  halt?: boolean
 }
 
+class SkipError extends Error {}
+
+const activeRuns = new Map<string, RunCtx>()
+const gateWaiters = new Map<string, (d: GateDecision) => void>()
+
+/** 承認・ステップ実行で止まって、画面からの指示を待つ */
+async function waitGate(
+  ctx: RunCtx,
+  g: Omit<RunGate, 'id' | 'since'>,
+  onTimeout: GateDecision = 'stop'
+): Promise<GateDecision> {
+  if (ctx.ctl.cancelled) return 'stop'
+  const run = ctx.run
+  const gate: RunGate = { ...g, id: newId(), since: Date.now() }
+  run.gates = [...(run.gates ?? []), gate]
+  run.status = 'waiting'
+  pushRuns()
+  saveRunsSoon()
+  if (g.kind !== 'step' && Notification.isSupported()) {
+    const n = new Notification({
+      title: `「${ctx.wf.name}」が承認を待っています`,
+      body: g.message.slice(0, 200)
+    })
+    n.on('click', () => openApp(run.id))
+    n.show()
+  }
+  const key = `${run.id}:${gate.id}`
+  let timer: NodeJS.Timeout | null = null
+  const d = await new Promise<GateDecision>((res) => {
+    gateWaiters.set(key, res)
+    if (g.deadline) timer = setTimeout(() => res(onTimeout), Math.max(0, g.deadline - Date.now()))
+  })
+  if (timer) clearTimeout(timer)
+  gateWaiters.delete(key)
+  run.gates = (run.gates ?? []).filter((x) => x.id !== gate.id)
+  run.status = run.gates.length ? 'waiting' : 'running'
+  pushRuns()
+  return d
+}
+
+function openApp(runId?: string): void {
+  const w = BrowserWindow.getAllWindows()[0]
+  if (!w) return
+  if (w.isMinimized()) w.restore()
+  w.show()
+  w.focus()
+  broadcast('wf:open', runId ?? '')
+}
+
+/** 画面からの指示 (承認 / 却下 / 最後まで) */
+export function decideGate(runId: string, gateId: string, d: GateDecision): void {
+  gateWaiters.get(`${runId}:${gateId}`)?.(d)
+}
+
+/** 実行を止める (待っているところもすべて止める) */
+export function cancelRun(runId: string): void {
+  const ctx = activeRuns.get(runId)
+  if (!ctx) return
+  ctx.ctl.cancelled = true
+  for (const g of ctx.run.gates ?? []) decideGate(runId, g.id, 'stop')
+}
+
+/* ---------------- 手順の実行 ---------------- */
+
 function vars(ctx: RunCtx): Record<string, string> {
-  const names = ctx.files.map((f) => basename(f))
+  const names = [...new Set(ctx.files.map((f) => basename(f)))]
   const shown =
     names.slice(0, 5).join(', ') + (names.length > 5 ? ` ほか ${names.length - 5} 件` : '')
   const q = (s: string): string =>
     process.platform === 'win32' ? `"${s.replace(/"/g, '')}"` : `'${s.replace(/'/g, `'\\''`)}'`
+  const inputs = Object.fromEntries(Object.entries(ctx.inputs).map(([k, v]) => [`input.${k}`, v]))
   return {
     ...dateVars(),
+    ...inputs,
     count: String(ctx.files.length + ctx.removed.length),
     names: shown || ctx.removed.map((f) => basename(f)).join(', '),
     file: ctx.files[0] ?? '',
     name: names[0] ?? '',
     folder: ctx.folder?.path ?? '',
+    project: ctx.project ?? '',
     workflow: ctx.wf.name,
     'files.quoted': ctx.files.map(q).join(' ')
   }
@@ -545,12 +709,11 @@ function fileVars(p: string, i: number): Record<string, string> {
 const need = (files: string[]): void => {
   if (!files.length) throw new SkipError('対象のファイルがありません')
 }
-class SkipError extends Error {}
 
 function resolveDir(t: string, ctx: RunCtx): string {
   const d = fillTemplate(t.trim(), vars(ctx))
   if (!d) return ''
-  if (/^([a-zA-Z]:[\\/]|[\\/])/.test(d)) return d
+  if (/^([a-zA-Z]:[\\/]|[\\/]|~)/.test(d)) return d.replace(/^~/, homedir())
   // 相対パスは監視フォルダ (無ければ最初のファイルのフォルダ) から
   const base = ctx.folder?.path ?? (ctx.files[0] ? dirname(ctx.files[0]) : homedir())
   return join(base, d)
@@ -558,7 +721,7 @@ function resolveDir(t: string, ctx: RunCtx): string {
 
 function repoOf(step: { repo: string }, ctx: RunCtx): string {
   const given = resolveDir(step.repo, ctx)
-  const from = given || ctx.files[0] || ctx.removed[0] || ctx.folder?.path
+  const from = given || ctx.project || ctx.files[0] || ctx.removed[0] || ctx.folder?.path
   const root = from ? findRepoRoot(from) : null
   if (!root)
     throw new Error('git のリポジトリが見つかりません（リポジトリのフォルダを指定してください）')
@@ -575,7 +738,8 @@ function runCommand(cmd: string, cwd: string, ctx: RunCtx): Promise<string> {
         ...process.env,
         FILEHUB_FILES: ctx.files.join('\n'),
         FILEHUB_FILE: ctx.files[0] ?? '',
-        FILEHUB_FOLDER: ctx.folder?.path ?? ''
+        FILEHUB_FOLDER: ctx.folder?.path ?? '',
+        FILEHUB_PROJECT: ctx.project ?? ''
       }
     })
     let out = ''
@@ -596,6 +760,161 @@ function runCommand(cmd: string, cwd: string, ctx: RunCtx): Promise<string> {
       else rej(new Error(`終了コード ${code}\n${tail}`))
     })
   })
+}
+
+function gitInit(dir: string): Promise<void> {
+  return new Promise((res, rej) =>
+    execFile(
+      'git',
+      ['-c', 'init.defaultBranch=main', 'init'],
+      { cwd: dir, windowsHide: true },
+      (e, _o, err) => (e ? rej(new Error(String(err || e.message))) : res())
+    )
+  )
+}
+
+const DEVCONTAINER: Record<Recipe['base'], (r: Recipe) => object> = {
+  python: (r) => ({
+    name: '{{name}}',
+    image: `mcr.microsoft.com/devcontainers/python:${r.python || '3.12'}`,
+    features: { 'ghcr.io/va-h/devcontainers-features/uv:1': {} },
+    postCreateCommand: 'uv sync'
+  }),
+  app: (r) => ({
+    name: '{{name}}',
+    image: 'mcr.microsoft.com/devcontainers/typescript-node:22',
+    postCreateCommand: `${r.manager} install`
+  }),
+  empty: () => ({ name: '{{name}}', image: 'mcr.microsoft.com/devcontainers/base:ubuntu' })
+}
+
+/** レシピどおりに開発環境を作る */
+async function runRecipe(s: Extract<Step, { type: 'recipe' }>, ctx: RunCtx): Promise<StepResult> {
+  const r = data.recipes.find((x) => x.id === s.recipeId)
+  if (!r) throw new Error('レシピが見つかりません（レシピを選び直してください）')
+  const parent = resolveDir(s.parentDir, ctx)
+  const name = fillTemplate(s.name, vars(ctx)).trim()
+  if (!parent) throw new Error('作る場所を指定してください')
+  if (!name || /[\\/:*?"<>|]/.test(name)) throw new Error(`プロジェクト名「${name}」が使えません`)
+  const target = join(parent, name)
+  const nv = { ...vars(ctx), name, project: target }
+  if (ctx.dry)
+    return {
+      message: `${target} に作ります（${r.name}）\n` + recipeSummary(r).join('\n')
+    }
+  if (existsSync(target)) throw new Error(`「${target}」はすでにあります`)
+  await fs.mkdir(parent, { recursive: true })
+  markSelfTree(target, 30 * 60_000)
+  const lines: string[] = []
+  const log = (kind: DevLog['kind'], text: string): void => {
+    if (kind === 'out' || kind === 'err') return
+    lines.push(text)
+  }
+  const job = `wf-${newId()}`
+  const done: string[] = []
+  const step = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
+    try {
+      await fn()
+      done.push(`✓ ${label}`)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      throw new Error(`${done.join('\n')}\n✕ ${label}: ${msg}`.trim(), { cause: e })
+    }
+  }
+
+  if (r.base === 'python')
+    await step(`uv で Python ${r.python} のプロジェクト`, () =>
+      createProject(
+        {
+          kind: 'python',
+          parentDir: parent,
+          name,
+          python: r.python,
+          layout: r.layout,
+          packages: r.packages,
+          git: false
+        },
+        job,
+        log
+      )
+    )
+  else if (r.base === 'app')
+    await step(`${r.template} のひな形`, async () => {
+      await createProject(
+        {
+          kind: 'app',
+          parentDir: parent,
+          name,
+          template: r.template,
+          manager: r.manager,
+          nodeVersion: null,
+          install: true,
+          git: false
+        },
+        job,
+        log
+      )
+      if (r.packages.length)
+        await packageAction(target, { op: 'add', packages: r.packages, dev: false }, job, log)
+    })
+  else await step('フォルダを作る', () => fs.mkdir(target, { recursive: true }))
+
+  if (r.devPackages.length && r.base !== 'empty')
+    await step(`開発用ライブラリ ${r.devPackages.join(' ')}`, () =>
+      packageAction(target, { op: 'add', packages: r.devPackages, dev: true }, job, log)
+    )
+  for (const f of r.files) {
+    const rel = fillTemplate(f.path, nv)
+    const full = resolve(target, rel)
+    if (!full.startsWith(resolve(target) + sep))
+      throw new Error(`ファイルの場所「${rel}」が使えません`)
+    await step(`ファイル ${rel}`, async () => {
+      await fs.mkdir(dirname(full), { recursive: true })
+      await fs.writeFile(full, fillTemplate(f.content, nv), 'utf8')
+    })
+  }
+  if (r.devcontainer)
+    await step('devcontainer.json', async () => {
+      await fs.mkdir(join(target, '.devcontainer'), { recursive: true })
+      const json = fillTemplate(JSON.stringify(DEVCONTAINER[r.base](r), null, 2), nv)
+      await fs.writeFile(join(target, '.devcontainer', 'devcontainer.json'), json + '\n', 'utf8')
+    })
+  for (const c of r.commands.map((x) => x.trim()).filter(Boolean)) {
+    const cmd = fillTemplate(c, nv)
+    await step(`$ ${cmd}`, () => runCommand(cmd, target, { ...ctx, project: target }))
+  }
+  if (r.git.init) {
+    await step('git init', async () => {
+      if (!existsSync(join(target, '.git'))) await gitInit(target)
+      if (!existsSync(join(target, '.gitignore')))
+        await fs.writeFile(
+          join(target, '.gitignore'),
+          r.base === 'python'
+            ? '.venv/\n__pycache__/\n*.pyc\n.env\n'
+            : r.base === 'app'
+              ? 'node_modules/\ndist/\n.env\n'
+              : '.env\n',
+          'utf8'
+        )
+    })
+    if (r.git.firstCommit)
+      await step('最初のコミット', () => gitCommit(target, `初期構成（レシピ: ${r.name}）`, 'all'))
+    const url = fillTemplate(r.git.remoteUrl.trim(), nv)
+    if (url) await step(`リモート登録 ${url}`, () => gitAddRemote(target, url))
+  }
+  ctx.project = target
+  ctx.files = [target]
+  ctx.touched.add(target)
+  return { message: `${target} を作りました\n${done.join('\n')}` }
+}
+
+function recipeSummary(r: Recipe): string[] {
+  const out: string[] = []
+  if (r.base === 'python') out.push(`uv で Python ${r.python}`)
+  else if (r.base === 'app') out.push(`${r.template}（${r.manager}）`)
+  if (r.packages.length) out.push(`ライブラリ: ${r.packages.join(' ')}`)
+  if (r.git.init) out.push('git init' + (r.git.firstCommit ? '・最初のコミット' : ''))
+  return out
 }
 
 async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
@@ -623,8 +942,25 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
       return keep.length || ctx.removed.length ? { message: msg } : { message: msg, stop: true }
     }
     case 'wait':
-      if (!dry) await sleep(Math.min(3600, Math.max(0, s.sec)) * 1000)
+      if (!dry) {
+        const end = Date.now() + Math.min(3600, Math.max(0, s.sec)) * 1000
+        while (Date.now() < end && !ctx.ctl.cancelled) await sleep(Math.min(500, end - Date.now()))
+      }
       return { message: `${s.sec} 秒待ちました` }
+    case 'approve': {
+      const msg = fillTemplate(s.message || '続けてよいですか？', vars(ctx))
+      if (dry) return { message: `ここで承認を待ちます: ${msg}（試しなので待たずに進みます）` }
+      const deadline = s.timeoutMin > 0 ? Date.now() + s.timeoutMin * 60_000 : undefined
+      const d = await waitGate(
+        ctx,
+        { kind: 'approve', label: '承認を待つ', message: msg, deadline, stepId: s.id },
+        s.onTimeout === 'continue' ? 'ok' : 'stop'
+      )
+      const late = deadline !== undefined && Date.now() >= deadline
+      if (d === 'stop')
+        return { message: late ? '時間切れのため止めました' : '却下されました', halt: true }
+      return { message: late ? '時間切れのため進みました' : '承認されました' }
+    }
     case 'move':
     case 'copy': {
       need(ctx.files)
@@ -737,43 +1073,46 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
     }
     case 'gitCommit': {
       const root = repoOf(s, ctx)
-      const st = await gitStatus(root)
-      if (!st.isRepo) throw new Error('git のリポジトリではありません')
-      const changed = st.files ?? []
-      let paths: string[] | 'all' = 'all'
-      if (s.scope === 'files') {
-        const want = new Set(
-          [...ctx.files, ...ctx.removed, ...ctx.touched].map((p) =>
-            relative(root, p).replace(/\\/g, '/').toLowerCase()
+      return withLock(`git:${norm(root)}`, async () => {
+        const st = await gitStatus(root)
+        if (!st.isRepo) throw new Error('git のリポジトリではありません')
+        const changed = st.files ?? []
+        let paths: string[] | 'all' = 'all'
+        if (s.scope === 'files') {
+          const want = new Set(
+            [...ctx.files, ...ctx.removed, ...ctx.touched].map((p) =>
+              relative(root, p).replace(/\\/g, '/').toLowerCase()
+            )
           )
-        )
-        paths = changed
-          .flatMap((f) => (f.from ? [f.path, f.from] : [f.path]))
-          .filter((p) => want.has(p.toLowerCase()))
-      }
-      const n = paths === 'all' ? changed.length : paths.length
-      if (!n) throw new SkipError('記録する変更がありません')
-      const msg = fillTemplate(s.message.trim() || 'auto: {{names}}', vars(ctx))
-      if (dry) return { message: `${n} 件を「${msg}」として記録します（${basename(root)}）` }
-      await gitCommit(root, msg, paths)
-      return { message: `${n} 件を記録しました: ${msg}` }
+          paths = changed
+            .flatMap((f) => (f.from ? [f.path, f.from] : [f.path]))
+            .filter((p) => want.has(p.toLowerCase()))
+        }
+        const n = paths === 'all' ? changed.length : paths.length
+        if (!n) throw new SkipError('記録する変更がありません')
+        const msg = fillTemplate(s.message.trim() || 'auto: {{names}}', vars(ctx))
+        if (dry) return { message: `${n} 件を「${msg}」として記録します（${basename(root)}）` }
+        await gitCommit(root, msg, paths)
+        return { message: `${n} 件を記録しました: ${msg}` }
+      })
     }
     case 'gitPush': {
       const root = repoOf(s, ctx)
       if (dry) return { message: `${basename(root)} をプッシュします` }
-      return { message: await gitPush(root) }
+      return withLock(`git:${norm(root)}`, async () => ({ message: await gitPush(root) }))
     }
     case 'gitPull': {
       const root = repoOf(s, ctx)
       if (dry) return { message: `${basename(root)} をプルします` }
-      markSelf([root])
-      return { message: await gitPull(root) }
+      markSelfTree(root, 15_000)
+      return withLock(`git:${norm(root)}`, async () => ({ message: await gitPull(root) }))
     }
     case 'command': {
       const cmd = fillTemplate(s.command, vars(ctx)).trim()
       if (!cmd) throw new Error('コマンドを入力してください')
       const cwd =
         resolveDir(s.cwd, ctx) ||
+        ctx.project ||
         ctx.folder?.path ||
         (ctx.files[0] ? dirname(ctx.files[0]) : homedir())
       if (dry) return { message: `${cwd} で実行します: ${cmd}` }
@@ -784,10 +1123,138 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
       const title = fillTemplate(s.title || ctx.wf.name, v)
       const body = fillTemplate(s.body, v)
       if (dry) return { message: `通知: ${title}${body ? ` - ${body}` : ''}` }
-      if (Notification.isSupported()) new Notification({ title, body }).show()
+      if (Notification.isSupported()) {
+        const n = new Notification({ title, body })
+        n.on('click', () => openApp(ctx.run.id))
+        n.show()
+      }
       return { message: `通知しました: ${title}` }
     }
+    case 'recipe':
+      return runRecipe(s, ctx)
+    case 'parallel':
+      return runParallel(s, ctx)
   }
+}
+
+/** 並列ブロック: レーンを同時に進める */
+async function runParallel(
+  s: Extract<Step, { type: 'parallel' }>,
+  ctx: RunCtx
+): Promise<StepResult> {
+  const lanes = s.lanes.filter((l) => l.length)
+  if (!lanes.length) return { message: 'レーンに手順がありません' }
+  const jobs = lanes.map((steps, i) => {
+    const c: RunCtx = { ...ctx, files: [...ctx.files], removed: [...ctx.removed], lane: i + 1 }
+    return runSteps(steps, c, false).then((st) => ({ st, c, i }))
+  })
+  if (s.join === 'all') {
+    const res = await Promise.all(jobs)
+    const bad = res.filter((r) => r.st === 'error')
+    if (bad.length) throw new Error(`レーン ${bad.map((b) => b.i + 1).join('・')} が失敗しました`)
+    if (res.some((r) => r.st === 'stop')) return { message: 'レーンが止められました', halt: true }
+    const files = [...new Set(res.filter((r) => r.st === 'ok').flatMap((r) => r.c.files))]
+    ctx.files = files
+    ctx.project = res.find((r) => r.c.project)?.c.project ?? ctx.project
+    return { message: `${res.length} レーンがすべて終わりました` }
+  }
+  // どれか 1 つ成功したら次へ (ほかのレーンはそのまま続ける)
+  const first = await new Promise<{ c: RunCtx; i: number } | null>((res) => {
+    let left = jobs.length
+    for (const j of jobs)
+      void j.then((r) => {
+        if (r.st === 'ok') res(r)
+        else if (--left === 0) res(null)
+      })
+  })
+  if (!first) throw new Error('どのレーンも成功しませんでした')
+  ctx.files = first.c.files
+  ctx.project = first.c.project ?? ctx.project
+  return { message: `レーン ${first.i + 1} が先に終わったので次へ進みます` }
+}
+
+type Outcome = 'ok' | 'skipped' | 'stop' | 'error'
+
+/** 手順を順に実行する (一番上の流れ、または並列のレーンの中) */
+async function runSteps(steps: Step[], ctx: RunCtx, top: boolean, start = 0): Promise<Outcome> {
+  const run = ctx.run
+  for (let i = start; i < steps.length; i++) {
+    const s = steps[i]
+    if (ctx.ctl.cancelled) return 'stop'
+    const label = STEP_INFO[s.type].label
+    const base = { stepId: s.id, index: top ? i : undefined, lane: ctx.lane }
+    if (top) {
+      run.snaps = run.snaps ?? {}
+      run.snaps[i] = {
+        files: ctx.files.slice(0, 200),
+        removed: ctx.removed.slice(0, 200),
+        inputs: ctx.inputs
+      }
+      ctx.outDirs = allSteps(steps.slice(i + 1)).flatMap((x) =>
+        x.type === 'pdf' && x.dest ? [resolveDir(x.dest, ctx)] : []
+      )
+    }
+    // ステップ実行: 1 つずつ止まる (並列ブロック自体では止まらず、中で止まる)
+    if (ctx.ctl.stepMode && s.type !== 'parallel') {
+      const d = await waitGate(ctx, {
+        kind: 'step',
+        label,
+        message: `次は「${label}」${ctx.lane ? `（レーン ${ctx.lane}）` : ''}です。対象 ${ctx.files.length} 件`,
+        stepId: s.id
+      })
+      if (d === 'stop') {
+        run.steps.push({ ...base, label, status: 'skipped', message: 'ここで止めました', ms: 0 })
+        return 'stop'
+      }
+      if (d === 'all') ctx.ctl.stepMode = false
+    }
+    // 自動で動くときは、危険な手順の前に承認を挟む
+    if (ctx.auto && !ctx.dry && ctx.wf.guard !== false && DANGER_STEPS.includes(s.type)) {
+      const d = await waitGate(ctx, {
+        kind: 'guard',
+        label,
+        message: `自動で実行中です。「${label}」を実行してよいですか？（${STEP_INFO[s.type].perm ?? ''}）`,
+        stepId: s.id
+      })
+      if (d === 'stop') {
+        run.steps.push({
+          ...base,
+          label,
+          status: 'skipped',
+          message: '承認されなかったため止めました',
+          ms: 0
+        })
+        return 'stop'
+      }
+    }
+    const t0 = Date.now()
+    try {
+      const r = await execStep(s, ctx)
+      const log: RunStepLog = {
+        ...base,
+        label,
+        status: r.stop || r.halt ? 'skipped' : 'ok',
+        message: r.message,
+        ms: Date.now() - t0
+      }
+      run.steps.push(log)
+      pushRuns()
+      if (r.stop) return 'skipped'
+      if (r.halt) return 'stop'
+    } catch (e) {
+      const skip = e instanceof SkipError
+      run.steps.push({
+        ...base,
+        label,
+        status: skip ? 'skipped' : 'error',
+        message: e instanceof Error ? e.message : String(e),
+        ms: Date.now() - t0
+      })
+      pushRuns()
+      return skip ? 'skipped' : 'error'
+    }
+  }
+  return 'ok'
 }
 
 /* ---------------- 実行 ---------------- */
@@ -795,20 +1262,24 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
 const recent = new Map<string, number[]>()
 const RATE_LIMIT = 20
 
-async function runWorkflow(w: Workflow, input: RunInput): Promise<WorkflowRun> {
+async function runWorkflow(w: Workflow, input: StartInput): Promise<WorkflowRun> {
+  const dry = !!input.dry
   const run: WorkflowRun = {
     id: newId(),
     workflowId: w.id,
     name: w.name,
     cause: input.cause,
-    dryRun: input.dry,
+    dryRun: dry,
+    stepMode: !!input.stepMode,
     startedAt: Date.now(),
     status: 'running',
     steps: [],
-    files: [...input.files, ...input.removed].slice(0, 20)
+    files: [...input.files, ...input.removed].slice(0, 20),
+    gates: [],
+    snaps: {}
   }
   // 回数の上限 (1 分に 20 回まで)
-  if (!input.dry) {
+  if (!dry) {
     const now = Date.now()
     const list = (recent.get(w.id) ?? []).filter((t) => now - t < 60_000)
     if (list.length >= RATE_LIMIT) {
@@ -838,60 +1309,65 @@ async function runWorkflow(w: Workflow, input: RunInput): Promise<WorkflowRun> {
   const t = w.trigger
   const ctx: RunCtx = {
     wf: w,
+    run,
+    ctl: { cancelled: false, stepMode: !!input.stepMode },
     files: input.files,
     removed: input.removed,
     touched: new Set(),
-    dry: input.dry,
+    dry,
+    auto: input.auto,
+    inputs: input.inputs ?? {},
     folder: folderOf('folderId' in t ? t.folderId : undefined),
     outDirs: []
   }
+  activeRuns.set(run.id, ctx)
   run.steps.push({ label: 'きっかけ', status: 'ok', message: input.cause, ms: 0 })
-  let status: WorkflowRun['status'] = 'ok'
-  for (let i = 0; i < w.steps.length; i++) {
-    const s = w.steps[i]
-    ctx.outDirs = w.steps
-      .slice(i + 1)
-      .flatMap((x) => (x.type === 'pdf' && x.dest ? [resolveDir(x.dest, ctx)] : []))
-    const t0 = Date.now()
-    const label = STEP_INFO[s.type].label
-    let log: RunStepLog
-    try {
-      const r = await execStep(s, ctx)
-      log = { label, status: r.stop ? 'skipped' : 'ok', message: r.message, ms: Date.now() - t0 }
-      run.steps.push(log)
-      if (r.stop) {
-        status = 'skipped'
-        break
-      }
-    } catch (e) {
-      const skip = e instanceof SkipError
-      run.steps.push({
-        label,
-        status: skip ? 'skipped' : 'error',
-        message: e instanceof Error ? e.message : String(e),
-        ms: Date.now() - t0
-      })
-      status = skip ? 'skipped' : 'error'
-      break
-    }
-    pushRuns()
+  let outcome: Outcome
+  try {
+    outcome = await runSteps(w.steps, ctx, true, input.startIndex ?? 0)
+  } catch (e) {
+    run.steps.push({
+      label: 'エラー',
+      status: 'error',
+      message: e instanceof Error ? e.message : String(e),
+      ms: 0
+    })
+    outcome = 'error'
+  } finally {
+    activeRuns.delete(run.id)
+    running.delete(w.id)
   }
-  run.status = status
+  run.status = { ok: 'ok', skipped: 'skipped', stop: 'stopped', error: 'error' }[outcome] as
+    'ok' | 'skipped' | 'stopped' | 'error'
+  run.gates = []
   run.endedAt = Date.now()
-  running.delete(w.id)
   pushRuns()
   saveRunsSoon()
-  if (status === 'error' && !input.dry && Notification.isSupported())
-    new Notification({
+  if (outcome === 'error' && !dry && Notification.isSupported()) {
+    const n = new Notification({
       title: `「${w.name}」が失敗しました`,
       body: run.steps.at(-1)?.message.slice(0, 200) ?? ''
-    }).show()
+    })
+    n.on('click', () => openApp(run.id))
+    n.show()
+  }
   // 実行中に溜まった変化があれば続けて処理
   if (pending.get(w.id)?.files.size) schedule(w.id, 1000)
   return run
 }
 
 /* ---------------- 画面からの操作 ---------------- */
+
+function cleanSteps(steps: unknown, depth = 0): Step[] {
+  return arr<Step>(steps)
+    .filter((s) => s && typeof s.type === 'string' && s.type in STEP_INFO)
+    .filter((s) => depth === 0 || s.type !== 'parallel')
+    .map((s) =>
+      s.type === 'parallel'
+        ? { ...s, id: s.id || newId(), lanes: arr<Step[]>(s.lanes).map((l) => cleanSteps(l, 1)) }
+        : { ...s, id: s.id || newId() }
+    )
+}
 
 function cleanWorkflow(w: Workflow): Workflow {
   return {
@@ -900,7 +1376,8 @@ function cleanWorkflow(w: Workflow): Workflow {
     enabled: !!w.enabled,
     version: 1,
     trigger: w.trigger,
-    steps: Array.isArray(w.steps) ? w.steps.map((s) => ({ ...s, id: s.id || newId() })) : [],
+    steps: cleanSteps(w.steps),
+    guard: w.guard !== false,
     updatedAt: Date.now()
   }
 }
@@ -948,23 +1425,68 @@ export async function saveFolders(folders: WatchFolder[]): Promise<WorkflowState
   return getState()
 }
 
-export async function runNow(id: string, dry: boolean): Promise<WorkflowRun> {
+/** 手動で実行する。終わるまで待たずに、始めた実行を返す */
+export async function runNow(id: string, o: RunOptions = {}): Promise<WorkflowRun> {
   const w = data.workflows.find((x) => x.id === id)
   if (!w) throw new Error('ワークフローが見つかりません')
   const t = w.trigger
+  const label = o.dry ? '試しに実行' : o.stepMode ? 'ステップ実行' : '手動で実行'
+  let p: Promise<WorkflowRun>
   if (t.type === 'file') {
     // ファイルの変化がきっかけのものは、フォルダの最近のファイルで試す
     const f = folderOf(t.folderId)
     if (!f) throw new Error('監視フォルダを選んでください')
-    const files = await recentMatching(t, f.path, dry ? 20 : 20)
-    return runWorkflow(w, {
+    const files = await recentMatching(t, f.path, 20)
+    p = runWorkflow(w, {
+      ...o,
       files,
       removed: [],
-      cause: `${dry ? '試しに実行' : '手動で実行'}（最近のファイル ${files.length} 件）`,
-      dry
+      cause: `${label}（最近のファイル ${files.length} 件）`,
+      auto: false
     })
+  } else p = runFromFolder(w, label, { ...o, auto: false })
+  return startedRun(p)
+}
+
+/** 実行が始まったら (履歴に載ったら) すぐ返す */
+async function startedRun(p: Promise<WorkflowRun>): Promise<WorkflowRun> {
+  const before = runs[0]
+  const done = p.then((r) => ({ r }))
+  for (let i = 0; i < 100; i++) {
+    if (runs[0] && runs[0] !== before) return runs[0]
+    const x = await Promise.race([done, sleep(20).then(() => null)])
+    if (x) return x.r
   }
-  return runFromFolder(w, dry ? '試しに実行' : '手動で実行', dry)
+  return (await done).r
+}
+
+/** 前の実行で渡したものを使って、index 番目の手順から実行し直す */
+export async function rerunFrom(
+  runId: string,
+  index: number,
+  stepMode = false
+): Promise<WorkflowRun> {
+  const prev = runs.find((r) => r.id === runId)
+  if (!prev) throw new Error('実行の記録が見つかりません')
+  const w = data.workflows.find((x) => x.id === prev.workflowId)
+  if (!w) throw new Error('ワークフローが見つかりません')
+  const snap = prev.snaps?.[index]
+  if (!snap || index >= w.steps.length)
+    throw new Error('この手順からは再実行できません（手順が変わったか、記録がありません）')
+  const files = snap.files.filter((f) => existsSync(f))
+  const gone = snap.files.length - files.length
+  const label = STEP_INFO[w.steps[index].type].label
+  return startedRun(
+    runWorkflow(w, {
+      files,
+      removed: snap.removed,
+      inputs: snap.inputs,
+      cause: `「${label}」から再実行${gone ? `（${gone} 件は見つからないため除外）` : ''}`,
+      auto: false,
+      stepMode,
+      startIndex: index
+    })
+  )
 }
 
 /** フォルダの中で、きっかけの絞り込みに当てはまる最近のファイル */
@@ -998,16 +1520,85 @@ async function recentMatching(
     .map((x) => x.p)
 }
 
+/* ---------------- レシピ ---------------- */
+
+function cleanRecipe(r: Recipe): Recipe {
+  const list = (v: unknown): string[] =>
+    arr<string>(v)
+      .map((s) => String(s).trim())
+      .filter(Boolean)
+  return {
+    id: String(r.id || newId()),
+    name: String(r.name || '名前のないレシピ').slice(0, 100),
+    description: String(r.description ?? ''),
+    base: ['python', 'app', 'empty'].includes(r.base) ? r.base : 'empty',
+    python: String(r.python || '3.12'),
+    layout: r.layout === 'lib' ? 'lib' : 'app',
+    template: r.template || 'vite-react-ts',
+    manager: r.manager || 'npm',
+    packages: list(r.packages),
+    devPackages: list(r.devPackages),
+    files: arr<{ path: string; content: string }>(r.files)
+      .filter((f) => f && String(f.path ?? '').trim())
+      .map((f) => ({ path: String(f.path).trim(), content: String(f.content ?? '') })),
+    git: {
+      init: !!r.git?.init,
+      firstCommit: !!r.git?.firstCommit,
+      remoteUrl: String(r.git?.remoteUrl ?? '')
+    },
+    devcontainer: !!r.devcontainer,
+    commands: list(r.commands),
+    updatedAt: Date.now()
+  }
+}
+
+export async function saveRecipe(r: Recipe): Promise<WorkflowState> {
+  const c = cleanRecipe(r)
+  const i = data.recipes.findIndex((x) => x.id === c.id)
+  if (i >= 0) data.recipes[i] = c
+  else data.recipes.push(c)
+  await saveData()
+  pushState()
+  return getState()
+}
+
+export async function deleteRecipe(id: string): Promise<WorkflowState> {
+  data.recipes = data.recipes.filter((r) => r.id !== id)
+  await saveData()
+  pushState()
+  return getState()
+}
+
+export function exportRecipe(id: string): RecipeExport {
+  const r = data.recipes.find((x) => x.id === id)
+  if (!r) throw new Error('レシピが見つかりません')
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { id: _id, updatedAt: _u, ...recipe } = r
+  return { format: 'filehub-recipe', version: 1, recipe }
+}
+
+export async function importRecipe(x: RecipeExport): Promise<Recipe> {
+  if (x?.format !== 'filehub-recipe' || !x.recipe)
+    throw new Error('File Hub のレシピのファイルではありません')
+  const r = cleanRecipe({ ...x.recipe, id: newId(), updatedAt: Date.now() } as Recipe)
+  await saveRecipe(r)
+  return r
+}
+
+/* ---------------- 共有 ---------------- */
+
 export function exportWorkflow(id: string): WorkflowExport {
   const w = data.workflows.find((x) => x.id === id)
   if (!w) throw new Error('ワークフローが見つかりません')
-  const { name, version, trigger, steps } = w
+  const { name, version, trigger, steps, guard } = w
   const t = trigger
+  const used = new Set(allSteps(steps).flatMap((s) => (s.type === 'recipe' ? [s.recipeId] : [])))
   return {
     format: 'filehub-flow',
     version: 1,
-    workflow: { name, version, trigger, steps },
-    folderPath: 'folderId' in t ? folderOf(t.folderId)?.path : undefined
+    workflow: { name, version, trigger, steps, guard },
+    folderPath: 'folderId' in t ? folderOf(t.folderId)?.path : undefined,
+    recipes: data.recipes.filter((r) => used.has(r.id))
   }
 }
 
@@ -1022,8 +1613,24 @@ export async function importWorkflow(x: WorkflowExport): Promise<Workflow> {
       : undefined
     ;(trigger as { folderId?: string }).folderId = same?.id ?? ''
   }
+  // 一緒に入っていたレシピは新しい id で取り込む
+  const map = new Map<string, string>()
+  for (const r of arr<Recipe>(x.recipes)) {
+    const c = cleanRecipe({ ...r, id: newId() })
+    data.recipes.push(c)
+    map.set(r.id, c.id)
+  }
+  const remap = (steps: Step[]): Step[] =>
+    steps.map((s) =>
+      s.type === 'recipe'
+        ? { ...s, recipeId: map.get(s.recipeId) ?? s.recipeId }
+        : s.type === 'parallel'
+          ? { ...s, lanes: s.lanes.map(remap) }
+          : s
+    )
   const w = cleanWorkflow({
     ...x.workflow,
+    steps: remap(x.workflow.steps),
     id: newId(),
     // 読み込んだものは、内容を確かめてからオンにする
     enabled: false,
@@ -1045,15 +1652,19 @@ export async function startWorkflows(): Promise<void> {
   clock = setInterval(tick, 20_000)
   activeTimer = setInterval(() => void saveData().catch(() => {}), 60_000)
   const since = data.lastActive ?? 0
-  // アプリ起動時のきっかけ
   setTimeout(() => {
-    for (const w of data.workflows)
-      if (w.enabled && w.trigger.type === 'appStart') void runFromFolder(w, 'アプリ起動時')
-    // 閉じていた間の変化 (フォルダの設定でオンのとき)
-    if (since)
-      for (const w of data.workflows) {
-        const t = w.trigger
-        if (!w.enabled || t.type !== 'file' || !t.events.some((e) => e !== 'remove')) continue
+    for (const w of data.workflows) {
+      if (!w.enabled) continue
+      const t = w.trigger
+      // アプリ起動時のきっかけ
+      if (t.type === 'appStart') void runFromFolder(w, 'アプリ起動時')
+      // 閉じていて逃した予定
+      if (t.type === 'schedule' && missedSchedule(t, since)) {
+        lastTick.set(w.id, Date.now())
+        void runFromFolder(w, '閉じていた間の予定（起動時に 1 回）')
+      }
+      // 閉じていた間のファイルの変化 (フォルダの設定でオンのとき)
+      if (t.type === 'file' && since && t.events.some((e) => e !== 'remove')) {
         const f = folderOf(t.folderId)
         if (!f?.catchUp || f.paused) continue
         void recentMatching(t, f.path, 200, since).then((files) => {
@@ -1062,10 +1673,11 @@ export async function startWorkflows(): Promise<void> {
               files,
               removed: [],
               cause: `閉じていた間に変わった ${files.length} 件`,
-              dry: false
+              auto: true
             })
         })
       }
+    }
   }, 3000)
 }
 
@@ -1077,6 +1689,7 @@ export async function stopWorkflows(): Promise<void> {
   if (activeTimer) clearInterval(activeTimer)
   for (const p of pending.values()) if (p.timer) clearTimeout(p.timer)
   pending.clear()
+  for (const id of activeRuns.keys()) cancelRun(id)
   await saveData().catch(() => {})
   await fs.writeFile(runsFile(), JSON.stringify(runs.slice(0, MAX_RUNS)), 'utf8').catch(() => {})
 }
