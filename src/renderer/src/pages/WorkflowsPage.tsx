@@ -37,6 +37,7 @@ import {
 import { usePlaces } from '../lib/places'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 
 type Tab = 'flows' | 'recipes' | 'folders' | 'runs'
 
@@ -44,6 +45,7 @@ const short = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 
 function Folders({ state }: { state: WorkflowState }): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const places = usePlaces()
   const save = (list: WorkflowState['folders']): void => {
     window.api.workflows.saveFolders(list).catch((e) => toast('error', errorMessage(e)))
@@ -134,10 +136,15 @@ function Folders({ state }: { state: WorkflowState }): React.JSX.Element {
             <button
               className="btn-icon small ghost danger"
               title="登録を外す（フォルダは消えません）"
-              onClick={() => {
+              onClick={async () => {
                 if (
                   used.length &&
-                  !confirm(`「${used.map((w) => w.name).join('、')}」で使っています。外しますか？`)
+                  !(await ask({
+                    title: 'この監視フォルダの登録を外しますか？',
+                    message: `「${used.map((w) => w.name).join('、')}」で使っています（フォルダは消えません）`,
+                    okLabel: '外す',
+                    warn: true
+                  }))
                 )
                   return
                 save(state.folders.filter((x) => x.id !== f.id))
@@ -154,6 +161,7 @@ function Folders({ state }: { state: WorkflowState }): React.JSX.Element {
 
 export function WorkflowsPage(): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const { state, runs } = useWorkflowData()
   const [tab, setTab] = useState<Tab>('flows')
   const [editing, setEditing] = useState<Workflow | null>(null)
@@ -390,8 +398,14 @@ export function WorkflowsPage(): React.JSX.Element {
                         <button
                           className="btn-icon small ghost danger"
                           title="削除"
-                          onClick={() => {
-                            if (confirm(`「${w.name}」を削除しますか？`))
+                          onClick={async () => {
+                            if (
+                              await ask({
+                                title: `「${w.name}」を削除しますか？`,
+                                message: '実行履歴は残ります',
+                                danger: true
+                              })
+                            )
                               window.api.workflows
                                 .remove(w.id)
                                 .catch((e) => toast('error', errorMessage(e)))

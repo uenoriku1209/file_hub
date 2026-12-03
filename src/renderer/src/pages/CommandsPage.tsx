@@ -18,6 +18,7 @@ import { KeySettings } from '../components/KeySettings'
 import type { SavedCommand } from '../../../shared/git'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 
 interface Props {
   /** ターミナルに入力する (Enter は押さない) */
@@ -62,6 +63,7 @@ function CopyButton({ text }: { text: string }): React.JSX.Element {
 
 export function CommandsPage({ onSendToTerminal }: Props): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const [list, setList] = useState<SavedCommand[]>([])
   const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
@@ -128,7 +130,14 @@ export function CommandsPage({ onSendToTerminal }: Props): React.JSX.Element {
   }
 
   const remove = async (c: SavedCommand): Promise<void> => {
-    if (!confirm(`「${c.command.split('\n')[0]}」を削除しますか？`)) return
+    if (
+      !(await ask({
+        title: 'このコマンドを削除しますか？',
+        message: c.command.split('\n')[0],
+        danger: true
+      }))
+    )
+      return
     await persist(list.filter((x) => x.id !== c.id))
   }
 

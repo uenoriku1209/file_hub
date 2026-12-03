@@ -5,6 +5,7 @@ import { newJob, useDevLog } from '../lib/devjob'
 import { errorMessage } from '../lib/format'
 import { isWin } from '../lib/platform'
 import { DevLogView } from './DevLogView'
+import { useConfirm } from '../lib/confirm'
 
 const METHOD_LABEL: Record<UvInstallMethod, string> = {
   winget: 'winget（Windows のパッケージマネージャー）',
@@ -42,12 +43,15 @@ export function UvInstaller({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const logs = useDevLog(job)
+  const ask = useConfirm()
 
   const install = async (): Promise<void> => {
     if (
-      !confirm(
-        `次のコマンドで uv をインストールします。よろしいですか？\n\n${methodCommand(method)}\n\n${methodNote(method)}`
-      )
+      !(await ask({
+        title: 'uv をインストールしますか？',
+        message: `次のコマンドを実行します\n\n${methodCommand(method)}\n\n${methodNote(method)}`,
+        okLabel: 'インストール'
+      }))
     )
       return
     const j = newJob()

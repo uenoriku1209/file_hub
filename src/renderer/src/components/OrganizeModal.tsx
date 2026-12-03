@@ -26,6 +26,7 @@ import type { FsEntry, OrganizeResult } from '../../../shared/types'
 import { CODE_CATEGORIES, OFFICE_CATEGORIES, categoryOf } from '../lib/fileTypes'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 import {
   EMPTY_PLAN,
   addDirs,
@@ -168,6 +169,7 @@ function Breadcrumb({
 
 export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const lists = useListings()
   const [plan, setPlan] = useState<Plan>(EMPTY_PLAN)
 
@@ -234,7 +236,7 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
     if (leftDir === v || isInside(leftDir, v)) setLeftDir(pdirname(v))
   }
 
-  const undo = (v: VEntry): void => {
+  const undo = async (v: VEntry): Promise<void> => {
     if (v.status === 'moved') {
       leaveIfInside(v.orig)
       setPlan(undoMove(plan, v.orig))
@@ -242,9 +244,12 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
       const r = removeDir(plan, v.orig)
       if (
         r.affected > 0 &&
-        !confirm(
-          `「${v.name}」の中に入れる予定のもの（${r.affected} 件）も元に戻します。よろしいですか？`
-        )
+        !(await ask({
+          title: `「${v.name}」の中に入れる予定のもの（${r.affected} 件）も元に戻しますか？`,
+          message: '移動の予定も取り消されます',
+          okLabel: '元に戻す',
+          warn: true
+        }))
       )
         return
       leaveIfInside(v.orig)
@@ -252,8 +257,16 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
     }
   }
 
-  const reset = (): void => {
-    if (!dirty || confirm('作ったフォルダと移動の予定をすべて取り消して、初期状態に戻しますか？')) {
+  const reset = async (): Promise<void> => {
+    if (
+      !dirty ||
+      (await ask({
+        title: '最初の状態に戻しますか？',
+        message: '作ったフォルダと移動の予定をすべて取り消します',
+        okLabel: '取り消す',
+        warn: true
+      }))
+    ) {
       setPlan(EMPTY_PLAN)
       setSelected(new Map())
       setLeftDir(leftBase)
@@ -261,9 +274,19 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
   }
 
   const dirty = plan.mkdirs.length > 0 || plan.moves.length > 0
-  const close = (): void => {
+  const close = async (): Promise<void> => {
     if (applying) return
-    if (dirty && !result && !confirm('整理の予定は保存されません。閉じますか？')) return
+    if (
+      dirty &&
+      !result &&
+      !(await ask({
+        title: '閉じますか？',
+        message: '整理の予定は保存されません',
+        okLabel: '閉じる',
+        warn: true
+      }))
+    )
+      return
     onClose()
   }
 
@@ -275,9 +298,11 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
     ]
     const more = plan.mkdirs.length + plan.moves.length - lines.length
     if (
-      !confirm(
-        `次の内容で実行します。\n\n新しいフォルダ: ${plan.mkdirs.length} 件\n移動: ${plan.moves.length} 件\n\n${lines.join('\n')}${more > 0 ? `\n…ほか ${more} 件` : ''}`
-      )
+      !(await ask({
+        title: '次の内容で整理しますか？',
+        message: `新しいフォルダ: ${plan.mkdirs.length} 件・移動: ${plan.moves.length} 件\n\n${lines.join('\n')}${more > 0 ? `\n…ほか ${more} 件` : ''}`,
+        okLabel: '整理する'
+      }))
     )
       return
     setApplying(true)
@@ -307,7 +332,15 @@ export function OrganizeModal({ startDir, rootDir, onClose, onApplied }: Props):
   const pickLeftBase = async (): Promise<void> => {
     const d = await window.api.selectFolder('整理先のフォルダを選ぶ')
     if (!d) return
-    if (dirty && !confirm('整理先を変えると、今の予定はすべて取り消されます。よろしいですか？'))
+    if (
+      dirty &&
+      !(await ask({
+        title: '整理先を変えますか？',
+        message: '今の予定はすべて取り消されます',
+        okLabel: '変える',
+        warn: true
+      }))
+    )
       return
     setPlan(EMPTY_PLAN)
     setLeftBase(d)

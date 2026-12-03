@@ -27,6 +27,7 @@ import { isShellNoise, stripAnsi, toLines } from '../lib/ansi'
 import type { TerminalHandle } from './TerminalPanel'
 import { basename, errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 
 interface Props {
   /** 表示中のフォルダ */
@@ -889,6 +890,7 @@ function RemoteRow({
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(url)
   const https = sshToHttps(url)
+  const ask = useConfirm()
 
   useEffect(() => {
     setValue(url)
@@ -958,11 +960,14 @@ function RemoteRow({
         <button
           className="btn small"
           disabled={!!busy}
-          onClick={() => {
+          onClick={async () => {
             if (
-              confirm(
-                `リモート「${name}」の登録を解除しますか？（GitHub 上のリポジトリは削除されません）`
-              )
+              await ask({
+                title: `リモート「${name}」の登録を解除しますか？`,
+                message: 'GitHub 上のリポジトリは削除されません',
+                okLabel: '解除する',
+                warn: true
+              })
             )
               act(
                 'リモートの解除',

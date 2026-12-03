@@ -3,7 +3,8 @@
  * 監視フォルダの変化・時刻・手動などのきっかけで、手順を左から順に実行する。
  * 並列ブロックではレーンを同時に進め、承認・ステップ実行では止まって画面からの指示を待つ
  */
-import { app, BrowserWindow, Notification } from 'electron'
+import { app, BrowserWindow } from 'electron'
+import { isPopup, mainWindow, notify } from './notifier'
 import { execFile, spawn } from 'child_process'
 import { watch, existsSync, promises as fs, type FSWatcher } from 'fs'
 import { homedir } from 'os'
@@ -111,7 +112,7 @@ function saveRunsSoon(): void {
 
 function broadcast(channel: string, payload: unknown): void {
   for (const w of BrowserWindow.getAllWindows())
-    if (!w.isDestroyed()) w.webContents.send(channel, payload)
+    if (!w.isDestroyed() && !isPopup(w)) w.webContents.send(channel, payload)
 }
 
 export function getState(): WorkflowState {
@@ -628,14 +629,15 @@ async function waitGate(
   run.status = 'waiting'
   pushRuns()
   saveRunsSoon()
-  if (g.kind !== 'step' && Notification.isSupported()) {
-    const n = new Notification({
-      title: `「${ctx.wf.name}」が承認を待っています`,
-      body: g.message.slice(0, 200)
-    })
-    n.on('click', () => openApp(run.id))
-    n.show()
-  }
+  const closeNotice =
+    g.kind !== 'step'
+      ? notify({
+          kind: 'approve',
+          title: `「${ctx.wf.name}」が承認を待っています`,
+          body: g.message.slice(0, 200),
+          onClick: () => openApp(run.id)
+        })
+      : undefined
   const key = `${run.id}:${gate.id}`
   let timer: NodeJS.Timeout | null = null
   const d = await new Promise<GateDecision>((res) => {
@@ -643,6 +645,7 @@ async function waitGate(
     if (g.deadline) timer = setTimeout(() => res(onTimeout), Math.max(0, g.deadline - Date.now()))
   })
   if (timer) clearTimeout(timer)
+  closeNotice?.()
   gateWaiters.delete(key)
   run.gates = (run.gates ?? []).filter((x) => x.id !== gate.id)
   run.status = run.gates.length ? 'waiting' : 'running'
@@ -651,7 +654,7 @@ async function waitGate(
 }
 
 function openApp(runId?: string): void {
-  const w = BrowserWindow.getAllWindows()[0]
+  const w = mainWindow()
   if (!w) return
   if (w.isMinimized()) w.restore()
   w.show()
@@ -1123,11 +1126,7 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
       const title = fillTemplate(s.title || ctx.wf.name, v)
       const body = fillTemplate(s.body, v)
       if (dry) return { message: `通知: ${title}${body ? ` - ${body}` : ''}` }
-      if (Notification.isSupported()) {
-        const n = new Notification({ title, body })
-        n.on('click', () => openApp(ctx.run.id))
-        n.show()
-      }
+      notify({ kind: 'success', title, body, onClick: () => openApp(ctx.run.id) })
       return { message: `通知しました: ${title}` }
     }
     case 'recipe':
@@ -1343,14 +1342,13 @@ async function runWorkflow(w: Workflow, input: StartInput): Promise<WorkflowRun>
   run.endedAt = Date.now()
   pushRuns()
   saveRunsSoon()
-  if (outcome === 'error' && !dry && Notification.isSupported()) {
-    const n = new Notification({
+  if (outcome === 'error' && !dry)
+    notify({
+      kind: 'error',
       title: `「${w.name}」が失敗しました`,
-      body: run.steps.at(-1)?.message.slice(0, 200) ?? ''
+      body: run.steps.at(-1)?.message.slice(0, 200) ?? '',
+      onClick: () => openApp(run.id)
     })
-    n.on('click', () => openApp(run.id))
-    n.show()
-  }
   // 実行中に溜まった変化があれば続けて処理
   if (pending.get(w.id)?.files.size) schedule(w.id, 1000)
   return run

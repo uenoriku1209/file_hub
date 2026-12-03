@@ -135,6 +135,8 @@ export interface Api {
   setTheme(mode: 'light' | 'dark'): void
   /** タイトルバーの色 (最小化・最大化・閉じるボタンの背景と記号) */
   setTitleBarColors(bg: string, fg: string): void
+  /** 通知 (右下に出る小さなウィンドウ) の色 */
+  setNoticePalette(p: Record<string, string | boolean>): void
   devenv: {
     /** このパソコンで使える Node・パッケージマネージャー・uv・Python */
     detect(): Promise<DevEnv>

@@ -9,6 +9,7 @@ import { killAll } from './terminal'
 import { shutdownPdfWorkers } from './pdfConvert'
 import { fixPath } from './shellEnv'
 import { startWorkflows, stopWorkflows } from './workflows'
+import { closeAllNotices, mainWindow as findMainWindow, setPalette, type Palette } from './notifier'
 
 // 音声・動画を途中から再生できるよう、ファイルを読む専用の URL (filehub-media://local/<パス>)
 protocol.registerSchemesAsPrivileged([
@@ -97,7 +98,10 @@ function createWindow(): void {
     }
   })
 
-  mainWindow.on('closed', () => killAll())
+  mainWindow.on('closed', () => {
+    killAll()
+    closeAllNotices()
+  })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
@@ -122,6 +126,8 @@ app.whenReady().then(async () => {
   ipcMain.on('theme:set', (_e, mode: 'light' | 'dark') => {
     nativeTheme.themeSource = mode
   })
+  // 通知の色をアプリの画面に合わせる
+  ipcMain.on('notice:palette', (_e, p: Partial<Palette>) => setPalette(p))
 
   protocol.handle('filehub-media', (req) => {
     const p = decodeURIComponent(new URL(req.url).pathname.replace(/^\//, ''))
@@ -144,7 +150,7 @@ app.whenReady().then(async () => {
   startWorkflows().catch((e) => console.error('workflows', e))
 
   app.on('activate', function () {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!findMainWindow()) createWindow()
   })
 })
 

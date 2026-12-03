@@ -154,6 +154,7 @@ const api: Api = {
 
   setTheme: (mode: 'light' | 'dark') => ipcRenderer.send('theme:set', mode),
   setTitleBarColors: (bg: string, fg: string) => ipcRenderer.send('window:titleBar', bg, fg),
+  setNoticePalette: (p: Record<string, string | boolean>) => ipcRenderer.send('notice:palette', p),
 
   devenv: {
     detect: () => call<DevEnv>('devenv:detect'),

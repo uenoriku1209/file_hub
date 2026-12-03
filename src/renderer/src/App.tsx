@@ -15,6 +15,7 @@ import { WorkflowsPage } from './pages/WorkflowsPage'
 import { RadialMenu } from './components/RadialMenu'
 import { applyColors, parseOverrides, type ColorOverrides } from './lib/colors'
 import { ToastProvider, useToast } from './lib/toast'
+import { ConfirmProvider } from './lib/confirm'
 import { store } from './lib/store'
 import { useBrowserState } from './lib/browserState'
 import { ACTIONS, comboOf, type ActionId } from './lib/shortcuts'
@@ -103,6 +104,21 @@ function Shell(): React.JSX.Element {
     const bg = cs.getPropertyValue('--bg').trim()
     const fg = cs.getPropertyValue('--text').trim()
     if (bg && fg) window.api.setTitleBarColors(toHex(bg), toHex(fg))
+    const v = (name: string): string => cs.getPropertyValue(name).trim()
+    window.api.setNoticePalette({
+      card: v('--card'),
+      card2: v('--card-2'),
+      text: v('--text'),
+      text2: v('--text-2'),
+      muted: v('--muted'),
+      line: v('--line'),
+      accent: v('--accent'),
+      onAccent: v('--on-accent'),
+      ok: v('--ok'),
+      danger: v('--danger'),
+      warn: v('--warn'),
+      dark: theme === 'dark'
+    })
   }, [theme, colors])
 
   // 承認待ちの通知をクリックしたら、ワークフロー画面へ
@@ -224,7 +240,9 @@ function Shell(): React.JSX.Element {
 export default function App(): React.JSX.Element {
   return (
     <ToastProvider>
-      <Shell />
+      <ConfirmProvider>
+        <Shell />
+      </ConfirmProvider>
     </ToastProvider>
   )
 }

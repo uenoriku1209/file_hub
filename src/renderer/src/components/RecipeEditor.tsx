@@ -28,6 +28,7 @@ import {
 import { blankRecipe, RECIPE_TEMPLATES, workflowFromRecipe } from '../lib/workflows'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 
 const MANAGERS: PackageManager[] = ['npm', 'pnpm', 'yarn', 'bun']
 const PYTHONS = ['3.13', '3.12', '3.11', '3.10']
@@ -277,15 +278,25 @@ export function RecipesTab({
   onUseInWorkflow: (w: Workflow) => void
 }): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const [editing, setEditing] = useState<Recipe | null>(null)
   const [dirty, setDirty] = useState(false)
   const [showTemplates, setShowTemplates] = useState(false)
   const recipes = state.recipes
 
-  const open = (r: Recipe | null): void => {
-    if (dirty && !confirm('保存していない変更があります。破棄しますか？')) return
+  const open = async (r: Recipe | null, fresh = false): Promise<void> => {
+    if (
+      dirty &&
+      !(await ask({
+        title: '保存していない変更があります',
+        message: '変更を破棄して切り替えますか？',
+        okLabel: '破棄する',
+        warn: true
+      }))
+    )
+      return
     setEditing(r)
-    setDirty(false)
+    setDirty(fresh)
   }
   const save = async (): Promise<Recipe | null> => {
     if (!editing) return null
@@ -357,8 +368,7 @@ export function RecipesTab({
                 className="btn small"
                 onClick={() => {
                   setShowTemplates(false)
-                  open(t.make())
-                  setDirty(true)
+                  void open(t.make(), true)
                 }}
               >
                 {t.label}
@@ -428,14 +438,14 @@ export function RecipesTab({
                 className="btn-icon small ghost danger"
                 title="削除"
                 disabled={!recipes.some((x) => x.id === editing.id)}
-                onClick={() => {
+                onClick={async () => {
                   const u = used(editing.id)
                   if (
-                    !confirm(
-                      u.length
-                        ? `「${u.join('、')}」で使っています。削除しますか？`
-                        : `「${editing.name}」を削除しますか？`
-                    )
+                    !(await ask({
+                      title: `「${editing.name}」を削除しますか？`,
+                      message: u.length ? `「${u.join('、')}」で使っています` : '',
+                      danger: true
+                    }))
                   )
                     return
                   window.api.workflows

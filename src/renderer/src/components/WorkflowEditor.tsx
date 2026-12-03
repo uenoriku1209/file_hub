@@ -70,6 +70,7 @@ import {
 import { newStep, newTrigger, permsOf, problemsOf, RUN_LABEL, timeAgo } from '../lib/workflows'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 import { GateCards } from './WorkflowRunUI'
 
 const STEP_ICON: Record<StepType, typeof Zap> = {
@@ -1148,6 +1149,7 @@ export function WorkflowEditor({
   onLaunch
 }: Props): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const [w, setW] = useState<Workflow>(initial)
   const [dirty, setDirty] = useState(false)
   /** 'trigger' か手順の id */
@@ -1437,8 +1439,17 @@ export function WorkflowEditor({
         <button
           className="btn-icon"
           title="一覧へ戻る"
-          onClick={() => {
-            if (dirty && !confirm('保存していない変更があります。破棄して戻りますか？')) return
+          onClick={async () => {
+            if (
+              dirty &&
+              !(await ask({
+                title: '保存していない変更があります',
+                message: '変更を破棄して一覧へ戻りますか？',
+                okLabel: '破棄して戻る',
+                warn: true
+              }))
+            )
+              return
             onBack()
           }}
         >

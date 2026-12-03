@@ -19,6 +19,7 @@ import {
 import { detectEnv, newJob, useDevLog } from '../lib/devjob'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 import { DevLogView } from './DevLogView'
 import { UvInstaller } from './UvInstaller'
 
@@ -31,6 +32,7 @@ interface Props {
 /** uv / Node のプロジェクトフォルダで出る「パッケージ」タブ */
 export function ProjectPanel({ info: initial, onChanged }: Props): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const [info, setInfo] = useState(initial)
   const [env, setEnv] = useState<DevEnv | null>(null)
   const [input, setInput] = useState('')
@@ -88,7 +90,15 @@ export function ProjectPanel({ info: initial, onChanged }: Props): React.JSX.Ele
 
   const remove = async (name: string, isDev: boolean): Promise<void> => {
     const bare = isUv ? name.replace(/\[.*$/, '') : name
-    if (!confirm(`「${bare}」をこのプロジェクトから外しますか？`)) return
+    if (
+      !(await ask({
+        title: `「${bare}」をこのプロジェクトから外しますか？`,
+        message: '',
+        okLabel: '外す',
+        danger: true
+      }))
+    )
+      return
     if (await act({ op: 'remove', packages: [bare], dev: isDev }, '削除'))
       toast('success', `${bare} を外しました`)
   }
@@ -229,8 +239,14 @@ export function ProjectPanel({ info: initial, onChanged }: Props): React.JSX.Ele
               ? 'uv lock --upgrade → uv sync（範囲内で最新にする）'
               : `${tool} update（範囲内で最新にする）`
           }
-          onClick={() => {
-            if (confirm('書かれた範囲の中で、すべてのパッケージを最新にします。よろしいですか？'))
+          onClick={async () => {
+            if (
+              await ask({
+                title: 'すべてのパッケージを更新しますか？',
+                message: '書かれたバージョンの範囲の中で、最新にします',
+                okLabel: '更新する'
+              })
+            )
               act({ op: 'upgrade' }, '更新').then((ok) => ok && toast('success', '更新しました'))
           }}
         >

@@ -53,6 +53,7 @@ import { ContextMenu, type MenuEntry } from './ContextMenu'
 import { MoveDialog } from './MoveDialog'
 import { OrganizeModal } from './OrganizeModal'
 import { useToast } from '../lib/toast'
+import { useConfirm } from '../lib/confirm'
 import { REVEAL_LABEL, TRASH_NAME, isMac } from '../lib/platform'
 import type { BrowserState } from '../lib/browserState'
 import { readPasteSource, setFileClip, useCutPaths } from '../lib/fileClipboard'
@@ -61,6 +62,7 @@ import { comboOf, showCombo, type ActionId } from '../lib/shortcuts'
 import { useKeyMap, type CommandId } from '../lib/keymap'
 import { isFavorite, toggleFavorite, usePlaces } from '../lib/places'
 import { Home } from './Home'
+import { useFolderPeek } from './FolderPeek'
 
 type SortKey = 'name' | 'mtime' | 'size'
 
@@ -172,7 +174,9 @@ const samePath = (a: string, b: string): boolean =>
 
 export function FileBrowser(p: Props): React.JSX.Element {
   const toast = useToast()
+  const ask = useConfirm()
   const st = p.state
+  const peek = useFolderPeek((path) => st.setCurrentDir(path))
   const keys = useKeyMap().commands
   /** メニューなどに出すキーの表記 */
   const kh = (id: CommandId): string => showCombo(keys[id])
@@ -519,7 +523,12 @@ export function FileBrowser(p: Props): React.JSX.Element {
   const trash = async (items: FsEntry[]): Promise<void> => {
     if (!items.length) return
     if (
-      !confirm(`${label(items)}を${TRASH_NAME}に移動しますか？\n（${TRASH_NAME}から元に戻せます）`)
+      !(await ask({
+        title: `${label(items)}を${TRASH_NAME}に移動しますか？`,
+        message: `${TRASH_NAME}から元に戻せます`,
+        okLabel: `${TRASH_NAME}へ移動`,
+        danger: true
+      }))
     )
       return
     try {
@@ -1076,6 +1085,7 @@ export function FileBrowser(p: Props): React.JSX.Element {
   return (
     <div className="page">
       {tabbar}
+      {peek.view}
 
       {/* アドレスバー・検索 */}
       <div className="toolbar">
@@ -1305,10 +1315,10 @@ export function FileBrowser(p: Props): React.JSX.Element {
                 <div
                   key={f.path}
                   className={rowClass(f, 'folder')}
-                  title={f.name}
                   {...rowProps(f)}
                   {...dragProps(f)}
                   {...dropProps(f.path)}
+                  {...peek.bind(f)}
                 >
                   <span className="file-icon folder-icon">
                     <Folder size={16} />
