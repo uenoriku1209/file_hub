@@ -45,6 +45,18 @@ import { watchDir, unwatchDir } from './watch'
 import { inspectKeyFile } from './keyInfo'
 import { listPlaces } from './places'
 import {
+  deleteWorkflow,
+  exportWorkflow,
+  getState as getWorkflowState,
+  importWorkflow,
+  listRuns,
+  runNow,
+  saveFolders,
+  saveWorkflow,
+  setEnabled
+} from './workflows'
+import type { WatchFolder, Workflow, WorkflowExport } from '../shared/workflow'
+import {
   aiOrganize,
   aiSearch,
   aiSearchAll,
@@ -198,6 +210,38 @@ export function registerIpc(): void {
     aiOrganize(dir, job, aiSend(e.sender), opts)
   )
   ipcMain.on('ai:cancel', (_e, job: string) => cancelAiJob(job))
+
+  /* ---------- ワークフロー ---------- */
+  handle('wf:state', () => getWorkflowState())
+  handle('wf:runs', (_e, id?: string) => listRuns(id))
+  handle('wf:save', (_e, w: Workflow) => saveWorkflow(w))
+  handle('wf:delete', (_e, id: string) => deleteWorkflow(id))
+  handle('wf:enable', (_e, id: string, on: boolean) => setEnabled(id, on))
+  handle('wf:folders', (_e, list: WatchFolder[]) => saveFolders(list))
+  handle('wf:run', (_e, id: string, dry: boolean) => runNow(id, dry))
+  handle('wf:export', async (e, id: string) => {
+    const x = exportWorkflow(id)
+    const win = BrowserWindow.fromWebContents(e.sender)!
+    const r = await dialog.showSaveDialog(win, {
+      title: 'ワークフローを書き出す',
+      defaultPath: `${x.workflow.name.replace(/[\\/:*?"<>|]/g, '_')}.flow.json`,
+      filters: [{ name: 'File Hub ワークフロー', extensions: ['json'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    await fs.writeFile(r.filePath, JSON.stringify(x, null, 2), 'utf8')
+    return r.filePath
+  })
+  handle('wf:import', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!
+    const r = await dialog.showOpenDialog(win, {
+      title: 'ワークフローを読み込む',
+      properties: ['openFile'],
+      filters: [{ name: 'File Hub ワークフロー', extensions: ['json'] }]
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    const x = JSON.parse(await fs.readFile(r.filePaths[0], 'utf8')) as WorkflowExport
+    return importWorkflow(x)
+  })
 
   /* ---------- コマンド一覧 ---------- */
   handle('commands:load', () => loadCommands())

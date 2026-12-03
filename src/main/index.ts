@@ -8,6 +8,7 @@ import { registerIpc } from './ipc'
 import { killAll } from './terminal'
 import { shutdownPdfWorkers } from './pdfConvert'
 import { fixPath } from './shellEnv'
+import { startWorkflows, stopWorkflows } from './workflows'
 
 // 音声・動画を途中から再生できるよう、ファイルを読む専用の URL (filehub-media://local/<パス>)
 protocol.registerSchemesAsPrivileged([
@@ -139,6 +140,8 @@ app.whenReady().then(async () => {
   await fixPath().catch(() => {})
   registerIpc()
   createWindow()
+  // ワークフローはアプリを開いている間だけ動く
+  startWorkflows().catch((e) => console.error('workflows', e))
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -151,7 +154,7 @@ app.on('before-quit', (e) => {
   if (shuttingDown) return
   shuttingDown = true
   e.preventDefault()
-  shutdownPdfWorkers()
+  Promise.all([stopWorkflows(), shutdownPdfWorkers()])
     .catch(() => {})
     .finally(() => app.quit())
 })

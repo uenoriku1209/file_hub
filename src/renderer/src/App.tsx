@@ -11,6 +11,7 @@ import { OfficePage } from './pages/OfficePage'
 import { CodePage } from './pages/CodePage'
 import { CommandsPage } from './pages/CommandsPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { WorkflowsPage } from './pages/WorkflowsPage'
 import { RadialMenu } from './components/RadialMenu'
 import { applyColors, parseOverrides, type ColorOverrides } from './lib/colors'
 import { ToastProvider, useToast } from './lib/toast'
@@ -37,7 +38,7 @@ function toHex(css: string): string {
       .join('')
   )
 }
-const PAGES: PageId[] = ['office', 'code', 'commands', 'settings']
+const PAGES: PageId[] = ['office', 'code', 'workflows', 'commands', 'settings']
 
 function Shell(): React.JSX.Element {
   const toast = useToast()
@@ -196,6 +197,9 @@ function Shell(): React.JSX.Element {
             layout={layouts.code}
             onLayout={(l) => setLayout('code', l)}
           />
+        </div>
+        <div className={`page-slot ${page === 'workflows' ? '' : 'hidden'}`}>
+          <WorkflowsPage />
         </div>
         <div className={`page-slot ${page === 'commands' ? '' : 'hidden'}`}>
           <CommandsPage onSendToTerminal={sendToTerminal} />

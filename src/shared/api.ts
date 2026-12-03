@@ -30,6 +30,7 @@ import type {
   AiSearchHit,
   AiSettings
 } from './ai'
+import type { WatchFolder, Workflow, WorkflowRun, WorkflowState } from './workflow'
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from './pdf'
 
 /** プリロードからレンダラーに公開する API */
@@ -152,5 +153,20 @@ export interface Api {
     kill(id: number): void
     onData(cb: (id: number, data: string) => void): () => void
     onExit(cb: (id: number, code: number) => void): () => void
+  }
+  workflows: {
+    state(): Promise<WorkflowState>
+    runs(workflowId?: string): Promise<WorkflowRun[]>
+    save(w: Workflow): Promise<WorkflowState>
+    remove(id: string): Promise<WorkflowState>
+    setEnabled(id: string, on: boolean): Promise<WorkflowState>
+    saveFolders(list: WatchFolder[]): Promise<WorkflowState>
+    /** 今すぐ実行 (dry: 試しに実行。ファイルは変えない) */
+    run(id: string, dry: boolean): Promise<WorkflowRun>
+    /** 書き出したファイルのパス (やめたら null) */
+    exportFile(id: string): Promise<string | null>
+    importFile(): Promise<Workflow | null>
+    onState(cb: (s: WorkflowState) => void): () => void
+    onRuns(cb: (r: WorkflowRun[]) => void): () => void
   }
 }

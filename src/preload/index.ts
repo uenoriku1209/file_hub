@@ -23,6 +23,7 @@ import type {
   ProjectOptions,
   UvInstallMethod
 } from '../shared/devenv'
+import type { WatchFolder, Workflow, WorkflowRun, WorkflowState } from '../shared/workflow'
 import type { PdfEngines, PdfHtmlOptions, PdfKind, PdfOptions, PdfResult } from '../shared/pdf'
 import type {
   ArchiveListing,
@@ -179,6 +180,28 @@ const api: Api = {
       const l = (_: unknown, id: number, code: number): void => cb(id, code)
       ipcRenderer.on('pty:exit', l)
       return () => ipcRenderer.removeListener('pty:exit', l)
+    }
+  },
+
+  workflows: {
+    state: () => call<WorkflowState>('wf:state'),
+    runs: (id?: string) => call<WorkflowRun[]>('wf:runs', id),
+    save: (w: Workflow) => call<WorkflowState>('wf:save', w),
+    remove: (id: string) => call<WorkflowState>('wf:delete', id),
+    setEnabled: (id: string, on: boolean) => call<WorkflowState>('wf:enable', id, on),
+    saveFolders: (list: WatchFolder[]) => call<WorkflowState>('wf:folders', list),
+    run: (id: string, dry: boolean) => call<WorkflowRun>('wf:run', id, dry),
+    exportFile: (id: string) => call<string | null>('wf:export', id),
+    importFile: () => call<Workflow | null>('wf:import'),
+    onState: (cb: (s: WorkflowState) => void) => {
+      const l = (_: unknown, s: WorkflowState): void => cb(s)
+      ipcRenderer.on('wf:state', l)
+      return () => ipcRenderer.removeListener('wf:state', l)
+    },
+    onRuns: (cb: (r: WorkflowRun[]) => void) => {
+      const l = (_: unknown, r: WorkflowRun[]): void => cb(r)
+      ipcRenderer.on('wf:runs', l)
+      return () => ipcRenderer.removeListener('wf:runs', l)
     }
   }
 }

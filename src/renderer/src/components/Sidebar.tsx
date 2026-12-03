@@ -1,13 +1,25 @@
-import { FileText, Code2, Command, Sun, Moon, FolderTree, Files, Eye, Settings } from 'lucide-react'
+import {
+  FileText,
+  Code2,
+  Command,
+  Sun,
+  Moon,
+  FolderTree,
+  Files,
+  Eye,
+  Settings,
+  Workflow
+} from 'lucide-react'
 import { PANE_LABEL, type BrowserPage, type PaneId } from '../lib/layout'
 
 const PANE_ICON: Record<PaneId, typeof FileText> = { tree: FolderTree, list: Files, panel: Eye }
 
-export type PageId = 'office' | 'code' | 'commands' | 'settings'
+export type PageId = 'office' | 'code' | 'workflows' | 'commands' | 'settings'
 
 const NAV: { id: PageId; label: string; icon: typeof FileText }[] = [
   { id: 'office', label: 'Office', icon: FileText },
   { id: 'code', label: 'Code', icon: Code2 },
+  { id: 'workflows', label: 'フロー', icon: Workflow },
   { id: 'commands', label: 'コマンド', icon: Command }
 ]
 
