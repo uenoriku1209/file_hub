@@ -12,6 +12,7 @@ import { NewFileModal } from './NewFileModal'
 import { NewProjectModal } from './NewProjectModal'
 import { PdfConvertModal, pdfConvertible } from './PdfConvertModal'
 import { AiPanel } from './AiPanel'
+import { QuickRun } from './QuickRun'
 
 interface Props {
   action: { id: ActionId; nonce: number } | null
@@ -39,6 +40,11 @@ export function ActionHost({
 
   useEffect(() => {
     if (!action) return
+    // ワークフローは、フォルダを開いていなくても選べる (ワークフローに設定したフォルダで動く)
+    if (action.id === 'flow') {
+      setOpen('flow')
+      return
+    }
     if (!rootDir) {
       toast('error', '先にフォルダを選択してください')
       return
@@ -60,6 +66,14 @@ export function ActionHost({
   const dir = state.currentDir || rootDir || ''
   return (
     <>
+      {open === 'flow' && (
+        <QuickRun
+          dir={state.currentDir}
+          selection={selection}
+          onClose={() => setOpen(null)}
+          onFinished={state.refresh}
+        />
+      )}
       {pdfTargets && (
         <PdfConvertModal
           files={pdfTargets}

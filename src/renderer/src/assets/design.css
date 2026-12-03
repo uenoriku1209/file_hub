@@ -2742,60 +2742,325 @@ code {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: minmax(200px, 250px) minmax(0, 1fr);
+  gap: 12px;
 }
-.rc-list,
-.rc-detail {
+/* 左: レシピの一覧 */
+.rc-list {
   min-height: 0;
-  overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  overflow: hidden;
+}
+.rc-list-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 10px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.rc-list-head b {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
 }
 .rc-templates {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-bottom: 6px;
+  padding: 10px 10px 12px;
   border-bottom: 1px solid var(--line);
+  background: var(--card-2);
+}
+.rc-templates .rc-hint {
+  padding: 0 6px 2px;
+}
+.rc-template {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  text-align: left;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.rc-template:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.rc-items {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
 }
 .rc-item {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
   text-align: left;
+}
+.rc-item b {
+  font-size: 13px;
+}
+.rc-item span {
+  width: 100%;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rc-item:hover {
   background: var(--card-2);
 }
 .rc-item.on {
   background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
-.rc-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 14px;
-  align-items: start;
+.rc-item.draft {
+  font-style: normal;
+  opacity: 0.85;
 }
-.rc-form {
+.rc-empty {
+  padding: 14px 8px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+/* 右: 編集 */
+.rc-detail {
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+.rc-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 16px 12px 22px;
+  border-bottom: 1px solid var(--line);
+}
+.rc-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.rc-title b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rc-title > span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rc-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 24px;
+  align-items: start;
+  padding: 20px 22px 32px;
+}
+.rc-form {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.rc-section > header {
+  display: flex;
+  align-items: flex-start;
   gap: 10px;
+}
+.rc-section-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: var(--text-2);
+  background: var(--card-2);
+}
+.rc-section h4 {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 28px;
+}
+.rc-section header p {
+  margin: -4px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rc-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 .rc-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+.rc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.rc-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.rc-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.rc-field .input,
+.rc-field .select {
+  width: 100%;
+}
+.rc-seg {
+  align-self: flex-start;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.rc-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
 }
 .rc-file {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-bottom: 6px;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--card-2);
+}
+.rc-file-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rc-file-head .input {
+  flex: 1;
+  min-width: 0;
+}
+.rc-file textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+.rc-add {
+  align-self: flex-start;
+}
+/* 行うことのまとめ (右に固定) */
+.rc-summary {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rc-summary-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--card-2);
+  font-size: 12px;
+}
+.rc-summary-card h5 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.rc-summary-card ol,
+.rc-summary-card ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* まだ選んでいないとき */
+.rc-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px;
+  text-align: center;
+  color: var(--muted);
+}
+.rc-placeholder b {
+  color: var(--text);
+  font-size: 14px;
+}
+.rc-placeholder > span {
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.rc-placeholder-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+/* 狭いとき: まとめを上に、2 列を 1 列に */
+@media (max-width: 1240px) {
+  .rc-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rc-summary {
+    position: static;
+  }
+  .rc-form {
+    max-width: none;
+  }
+}
+@media (max-width: 1100px) {
+  .rc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rc-detail-head .btn-label {
+    display: none;
+  }
 }
 
 /* ---------------- 確認画面 (confirm の代わり) ---------------- */
@@ -3045,4 +3310,495 @@ code {
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 10.5px;
+}
+
+/* ==========================================================
+   ウィンドウの大きさが変わっても崩れないための調整
+   ========================================================== */
+
+/* 右上のウィンドウのボタンの場所 (Windows / Linux) */
+:root {
+  --wco-h: 0px;
+  --wco-w: 0px;
+}
+:root.has-wco {
+  --wco-h: env(titlebar-area-height, 0px);
+  --wco-w: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+}
+/* ボタンの台: 画面の中身・ぼかしより上に置き、角を丸めて独立させる */
+.wco-guard {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: calc(var(--wco-w) + 8px);
+  height: calc(var(--wco-h) + 4px);
+  z-index: 6000;
+  pointer-events: none;
+  background: var(--bg);
+  border-bottom-left-radius: 14px;
+  box-shadow:
+    -1px 1px 0 var(--line),
+    0 6px 18px rgba(40, 28, 10, 0.07);
+}
+/* ページ上端の列: ボタンの分だけ右をあけ、狭いときは折り返さずに横へ流す */
+.tabbar {
+  padding-right: calc(var(--wco-w) + 14px);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.tabbar .muted,
+.tabbar .badge,
+.tabbar .btn,
+.tabbar .page-title {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+/* 確認画面・ダイアログはボタンの下に入らない */
+.modal-backdrop,
+.cf-backdrop {
+  padding: calc(var(--wco-h) + 12px) 20px 20px;
+}
+.modal-backdrop > .modal,
+.modal-backdrop > .ai-modal {
+  max-height: calc(100vh - var(--wco-h) - 36px) !important;
+}
+.cf-dialog {
+  max-height: calc(100vh - var(--wco-h) - 36px);
+}
+
+/* サイドバー: 低いウィンドウでは詰め、それでも入らなければ中だけスクロール */
+.app {
+  grid-template-rows: 100%;
+  overflow: hidden;
+}
+.sidebar {
+  min-height: 0;
+  overflow: hidden;
+}
+.sidebar .nav {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.sidebar .nav::-webkit-scrollbar {
+  display: none;
+}
+.sidebar-bottom {
+  flex: none;
+}
+@media (max-height: 720px) {
+  .sidebar {
+    padding: 10px 0;
+    gap: 12px;
+  }
+  .nav {
+    gap: 4px;
+  }
+  .nav-icon {
+    width: 34px;
+    height: 34px;
+  }
+  .sidebar-bottom .nav-item {
+    margin-bottom: 6px;
+  }
+}
+@media (max-height: 600px) {
+  .nav-label {
+    display: none;
+  }
+  .sidebar-bottom > .nav-label {
+    display: none;
+  }
+}
+
+/* 小さな通知 (トースト): 右下の丸ボタンと重ならないよう、下の中央に出す */
+.toasts {
+  left: calc(50% + 34px);
+  right: auto;
+  bottom: 18px;
+  transform: translateX(-50%);
+  align-items: center;
+  z-index: 1100;
+  width: max-content;
+  max-width: calc(100vw - 220px);
+}
+.toast {
+  max-width: min(560px, calc(100vw - 220px));
+  border-radius: 14px;
+  box-shadow:
+    0 10px 28px rgba(40, 28, 10, 0.14),
+    0 0 0 1px var(--line);
+}
+.toast span {
+  overflow-wrap: anywhere;
+}
+
+/* 右下の丸ボタン: 少し小さくして、中身を隠しにくくする */
+.radial {
+  right: 16px;
+  bottom: 16px;
+  width: 46px;
+  height: 46px;
+}
+.radial-main {
+  width: 46px;
+  height: 46px;
+}
+.radial-ring {
+  right: 23px;
+  bottom: 23px;
+}
+.radial-item {
+  right: 1px;
+  bottom: 1px;
+}
+.radial:not(.open) .radial-main {
+  opacity: 0.92;
+}
+
+/* ワークフローの上端の列: 狭いときはボタンを絵だけにする */
+.wf-name {
+  flex: 0 1 260px;
+  min-width: 110px;
+}
+@media (max-width: 1280px) {
+  .wf-editor .tabbar .btn-label {
+    display: none;
+  }
+  .wf-live-count {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
+  .wf-page .tabbar .btn-label {
+    display: none;
+  }
+}
+
+/* ==========================================================
+   ワークフローの部品: 探す欄・まとまりごとの表示
+   ========================================================== */
+.wf-palette-search {
+  position: sticky;
+  top: -8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 -2px 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--card-2);
+  box-shadow: 0 -8px 0 var(--card);
+}
+.wf-palette-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.wf-palette-none {
+  padding: 8px 4px;
+}
+.wf-pick {
+  max-height: min(420px, calc(100% - 16px));
+  overflow: auto;
+}
+.wf-pick-group h6 {
+  margin: 10px 2px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.wf-pick-group .wf-pick-list {
+  margin-top: 0;
+}
+.wf-seg-wrap {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.wf-rule select optgroup {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* ==========================================================
+   丸ボタンから: ワークフローを実行
+   ========================================================== */
+.modal.qr {
+  width: min(820px, calc(100vw - 48px));
+  height: min(600px, calc(100vh - var(--wco-h, 0px) - 48px));
+  max-height: none;
+  overflow: hidden;
+}
+.qr-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.qr-head h2 {
+  margin: 0 0 1px;
+  font-size: 15px;
+}
+.qr-head-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.qr-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px;
+  text-align: center;
+  color: var(--muted);
+}
+.qr-empty b {
+  color: var(--text);
+}
+.qr-empty span {
+  max-width: 340px;
+  line-height: 1.7;
+}
+.qr-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+}
+.qr-list {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: var(--card-2);
+}
+.qr-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 10px 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.qr-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.qr-items {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px;
+}
+.qr-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  text-align: left;
+}
+.qr-item b {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.qr-item span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.qr-item:hover {
+  background: var(--card);
+}
+.qr-item.on {
+  background: var(--card);
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 1px 3px rgba(40, 28, 10, 0.08);
+}
+.qr-none {
+  padding: 10px 6px;
+}
+.qr-detail {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px 20px 20px;
+}
+.qr-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card-2);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.qr-flow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.qr-arrow {
+  margin: 0 3px;
+  color: var(--muted);
+}
+.qr-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.qr-sec h4 {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.qr-sec h4 .muted {
+  margin-left: 6px;
+  font-weight: 400;
+}
+.qr-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.qr-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.qr-target:hover {
+  background: var(--card-2);
+}
+.qr-target.on {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.qr-target.off {
+  opacity: 0.55;
+  cursor: default;
+}
+.qr-target input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.qr-target > svg {
+  flex: none;
+  color: var(--text-2);
+}
+.qr-target > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.qr-target b {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.qr-target small {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.qr-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.qr-dest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  background: var(--card-2);
+  font-size: 12px;
+}
+.qr-dest > svg {
+  flex: none;
+  color: var(--text-2);
+}
+.qr-dest.bad {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+.qr-dest-label {
+  flex: none;
+  width: 140px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.qr-dest-path {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.qr-dest-path.changed {
+  color: var(--accent);
+  font-weight: 600;
+}
+.qr-foot {
+  padding: 12px 18px 14px 20px;
+}
+.qr-why {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1100px) {
+  .qr-body {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+  .qr-dest-label {
+    width: 110px;
+  }
 }

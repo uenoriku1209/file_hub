@@ -7,31 +7,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
-  Bell,
   CalendarClock,
   Check,
-  ChefHat,
   CircleAlert,
-  Clock,
-  Copy,
-  Download,
   Eye,
-  FileArchive,
-  FileText,
-  Filter,
-  FolderInput,
   FolderPlus,
   FolderSync,
-  GitCommitHorizontal,
-  GitFork,
   Hand,
-  Pencil,
   Play,
   Plus,
   Power,
   Save,
-  ShieldCheck,
-  SquareTerminal,
+  Search,
   StepForward,
   Trash2,
   Upload,
@@ -43,7 +30,11 @@ import {
 import {
   allSteps,
   COND_FIELDS,
+  COND_GROUPS,
+  DOC_KIND,
   FILE_KINDS,
+  PICK_BY,
+  SORT_BY,
   isAutoTrigger,
   recipeSteps,
   STEP_GROUPS,
@@ -72,25 +63,8 @@ import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
 import { useConfirm } from '../lib/confirm'
 import { GateCards } from './WorkflowRunUI'
+import { STEP_ICON } from '../lib/stepIcons'
 
-const STEP_ICON: Record<StepType, typeof Zap> = {
-  filter: Filter,
-  approve: ShieldCheck,
-  parallel: GitFork,
-  wait: Clock,
-  move: FolderInput,
-  copy: Copy,
-  rename: Pencil,
-  zip: FileArchive,
-  pdf: FileText,
-  trash: Trash2,
-  gitCommit: GitCommitHorizontal,
-  gitPush: Upload,
-  gitPull: Download,
-  recipe: ChefHat,
-  command: SquareTerminal,
-  notify: Bell
-}
 const TRIGGER_ICON: Record<TriggerType, typeof Zap> = {
   file: FolderSync,
   schedule: CalendarClock,
@@ -271,21 +245,60 @@ function FolderInputBox({
 }
 
 const VARS_HINT =
-  '{{date}} {{time}} {{names}} {{count}} {{name}} {{folder}} {{project}} {{input.名前}} が使えます'
+  '{{date}} {{time}} {{names}} {{count}} {{name}} {{folder}} {{newFolder}} {{project}} {{input.名前}} が使えます'
+
+/** ボタンを並べた選択 (2〜5 個の選択肢) */
+function Seg<T extends string>({
+  value,
+  options,
+  onChange
+}: {
+  value: T
+  options: [T, string][]
+  onChange: (v: T) => void
+}): React.JSX.Element {
+  return (
+    <div className="seg wf-seg-wrap">
+      {options.map(([k, label]) => (
+        <button key={k} className={value === k ? 'on' : ''} onClick={() => onChange(k)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 /* ---------------- 条件 ---------------- */
 
+/** file: ファイルごとに絞り込む / run: 実行全体で 1 回だけ見る (もし〜なら) */
+type CondScope = 'file' | 'run'
+
+const DEFAULT_VALUE: Partial<Record<CondRule['field'], string>> = {
+  kind: 'image',
+  hasKind: 'ppt',
+  newer: 'pdf',
+  age: '7',
+  count: '1'
+}
+
+/** 選べる条件 (今使っているものは、範囲の外でも残す) */
+const fieldsFor = (scope: CondScope, current?: string): typeof COND_FIELDS =>
+  COND_FIELDS.filter((x) => (scope === 'file' ? x.perFile : !x.perFile) || x.id === current)
+
 function RuleRow({
   r,
+  scope,
   onChange,
   onRemove
 }: {
   r: CondRule
+  scope: CondScope
   onChange: (r: CondRule) => void
   onRemove: () => void
 }): React.JSX.Element {
   const f = COND_FIELDS.find((x) => x.id === r.field) ?? COND_FIELDS[0]
   const kinds = r.value.split(',').filter(Boolean)
+  const fields = fieldsFor(scope, r.field)
   return (
     <div className="wf-rule">
       <select
@@ -293,20 +306,23 @@ function RuleRow({
         value={r.field}
         onChange={(e) => {
           const nf = COND_FIELDS.find((x) => x.id === e.target.value)!
-          onChange({
-            field: nf.id,
-            op: nf.ops[0].id,
-            value: nf.id === 'kind' ? 'image' : nf.id === 'newer' ? 'pdf' : ''
-          })
+          onChange({ field: nf.id, op: nf.ops[0].id, value: DEFAULT_VALUE[nf.id] ?? '' })
         }}
       >
-        {COND_FIELDS.map((x) => (
-          <option key={x.id} value={x.id}>
-            {x.label}
-          </option>
-        ))}
+        {COND_GROUPS.map((g) => {
+          const list = fields.filter((x) => x.group === g.id)
+          return list.length ? (
+            <optgroup key={g.id} label={g.label}>
+              {list.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.label}
+                </option>
+              ))}
+            </optgroup>
+          ) : null
+        })}
       </select>
-      {r.field === 'kind' ? (
+      {r.field === 'kind' || r.field === 'hasKind' ? (
         <div className="wf-chips">
           {FILE_KINDS.map((k) => (
             <button
@@ -328,6 +344,8 @@ function RuleRow({
         </div>
       ) : r.field === 'closed' ? (
         <span className="muted small">Office などで開いていない</span>
+      ) : r.field === 'gitChanges' ? (
+        <span className="muted small">対象のフォルダのリポジトリに</span>
       ) : (
         <input
           className="input small"
@@ -360,14 +378,20 @@ function RuleRow({
 function GroupEditor({
   g,
   depth,
+  scope,
   onChange,
   onRemove
 }: {
   g: CondGroup
   depth: number
+  scope: CondScope
   onChange: (g: CondGroup) => void
   onRemove?: () => void
 }): React.JSX.Element {
+  const fresh = (): CondRule =>
+    scope === 'file'
+      ? { field: 'name', op: 'contains', value: '' }
+      : { field: 'hasKind', op: 'is', value: 'ppt' }
   const set = (i: number, r: CondRule | CondGroup): void =>
     onChange({ ...g, rules: g.rules.map((x, j) => (j === i ? r : x)) })
   const del = (i: number): void => onChange({ ...g, rules: g.rules.filter((_, j) => j !== i) })
@@ -401,19 +425,24 @@ function GroupEditor({
             key={i}
             g={r}
             depth={depth + 1}
+            scope={scope}
             onChange={(x) => set(i, x)}
             onRemove={() => del(i)}
           />
         ) : (
-          <RuleRow key={i} r={r} onChange={(x) => set(i, x)} onRemove={() => del(i)} />
+          <RuleRow
+            key={i}
+            r={r}
+            scope={scope}
+            onChange={(x) => set(i, x)}
+            onRemove={() => del(i)}
+          />
         )
       )}
       <div className="wf-group-add">
         <button
           className="btn small"
-          onClick={() =>
-            onChange({ ...g, rules: [...g.rules, { field: 'name', op: 'contains', value: '' }] })
-          }
+          onClick={() => onChange({ ...g, rules: [...g.rules, fresh()] })}
         >
           <Plus size={12} /> 条件
         </button>
@@ -427,7 +456,7 @@ function GroupEditor({
                   ...g.rules,
                   {
                     mode: g.mode === 'all' ? 'any' : 'all',
-                    rules: [{ field: 'name', op: 'ends', value: '' }]
+                    rules: [fresh()]
                   }
                 ]
               })
@@ -766,15 +795,229 @@ function StepProps({
 }): React.JSX.Element {
   switch (s.type) {
     case 'filter':
+    case 'if':
       return (
         <>
           <p className="muted small">
-            1 つも残らなければ、ここで終わります（履歴に理由が残ります）。
+            {s.type === 'filter'
+              ? 'ファイルを 1 つずつ見ます。1 つも残らなければ、ここで終わります。'
+              : '実行ごとに 1 回だけ見ます。ファイルは減らしません。'}
           </p>
-          <GroupEditor g={s.cond} depth={0} onChange={(cond) => onChange({ ...s, cond })} />
+          <GroupEditor
+            g={s.cond}
+            depth={0}
+            scope={s.type === 'filter' ? 'file' : 'run'}
+            onChange={(cond) => onChange({ ...s, cond })}
+          />
           <div className="wf-cond-preview muted small">
             {condSummary(s.cond) || '条件がありません'}
           </div>
+          {s.type === 'if' && (
+            <p className="muted small">
+              「フォルダ」は、丸ボタンから実行したときは開いているフォルダ、それ以外は監視フォルダ・対象のフォルダです。
+            </p>
+          )}
+        </>
+      )
+    case 'pick':
+      return (
+        <>
+          <Field label="並べ替える基準">
+            <Seg
+              value={s.by}
+              options={Object.entries(PICK_BY) as [typeof s.by, string][]}
+              onChange={(by) => onChange({ ...s, by })}
+            />
+          </Field>
+          <Field label="順番">
+            <Seg
+              value={s.order}
+              options={[
+                ['desc', s.by === 'mtime' ? '新しい順' : s.by === 'size' ? '大きい順' : 'Z → A'],
+                ['asc', s.by === 'mtime' ? '古い順' : s.by === 'size' ? '小さい順' : 'A → Z']
+              ]}
+              onChange={(order) => onChange({ ...s, order })}
+            />
+          </Field>
+          <Field label="残す件数" hint="0 なら、並べ替えるだけで全部残します">
+            <input
+              className="input small num"
+              type="number"
+              min={0}
+              value={s.limit}
+              onChange={(e) => onChange({ ...s, limit: Math.max(0, Number(e.target.value) || 0) })}
+            />
+          </Field>
+        </>
+      )
+    case 'open':
+      return (
+        <>
+          <Field label="開くもの">
+            <Seg
+              value={s.what}
+              options={[
+                ['folder', 'フォルダを表示'],
+                ['files', 'ファイルをアプリで開く']
+              ]}
+              onChange={(what) => onChange({ ...s, what })}
+            />
+          </Field>
+          <p className="muted small">
+            {s.what === 'files'
+              ? '対象のファイルを、それぞれの既定のアプリで開きます（最大 10 件）。'
+              : '「フォルダを作る」で作ったフォルダ、なければ対象のファイルのある場所をエクスプローラーで表示します。'}
+          </p>
+        </>
+      )
+    case 'mkdir':
+      return (
+        <>
+          <Field
+            label="フォルダの名前"
+            hint="{{date}} 日付 / {{time}} 時刻 / {{input.名前}} が使えます"
+          >
+            <input
+              className="input small"
+              value={s.name}
+              onChange={(e) => onChange({ ...s, name: e.target.value })}
+            />
+          </Field>
+          <Field label="作る場所（任意）" hint="空欄なら対象のフォルダの中。相対パスもOK">
+            <FolderInputBox value={s.parent} onChange={(parent) => onChange({ ...s, parent })} />
+          </Field>
+          <p className="muted small">
+            同じ名前があればそれを使います。後の手順の移動先などに <code>{'{{newFolder}}'}</code>{' '}
+            と書くと、このフォルダになります。
+          </p>
+        </>
+      )
+    case 'sort':
+      return (
+        <>
+          <Field label="分け方">
+            <Seg
+              value={s.by}
+              options={
+                Object.entries(SORT_BY).map(([k, v]) => [k, `${v}ごと`]) as [typeof s.by, string][]
+              }
+              onChange={(by) => onChange({ ...s, by })}
+            />
+          </Field>
+          <Field
+            label="仕分け先（任意）"
+            hint="空欄なら対象のフォルダの中に「画像」「2025-06」などを作ります"
+          >
+            <FolderInputBox value={s.dest} onChange={(dest) => onChange({ ...s, dest })} />
+          </Field>
+          <p className="muted small">日付は、ファイルの更新日時で分けます。</p>
+        </>
+      )
+    case 'cleanEmpty':
+      return (
+        <>
+          <Field
+            label="片付けるフォルダ（任意）"
+            hint="空欄なら対象のフォルダ。この中の空のフォルダを探します"
+          >
+            <FolderInputBox value={s.dest} onChange={(dest) => onChange({ ...s, dest })} />
+          </Field>
+          <p className="muted small">
+            中身のないフォルダ（中に空のフォルダしかないものも）をごみ箱へ移します。.git
+            などの隠しフォルダは触りません。
+          </p>
+        </>
+      )
+    case 'unzip':
+      return (
+        <>
+          <Field
+            label="展開先（任意）"
+            hint="空欄なら圧縮ファイルと同じ場所に、同じ名前のフォルダで"
+          >
+            <FolderInputBox value={s.dest} onChange={(dest) => onChange({ ...s, dest })} />
+          </Field>
+          <label className="wf-check">
+            <input
+              type="checkbox"
+              checked={s.trashAfter}
+              onChange={(e) => onChange({ ...s, trashAfter: e.target.checked })}
+            />
+            展開したら、元の圧縮ファイルをごみ箱へ
+          </label>
+          <p className="muted small">zip 以外（7z・rar など）は 7-Zip が必要です。</p>
+        </>
+      )
+    case 'newDoc':
+      return (
+        <>
+          <Field label="種類">
+            <Seg
+              value={s.kind}
+              options={Object.entries(DOC_KIND) as [typeof s.kind, string][]}
+              onChange={(kind) => onChange({ ...s, kind })}
+            />
+          </Field>
+          <Field
+            label="ファイル名"
+            hint={`${s.kind === 'text' ? '拡張子を付けなければ .txt。' : ''}{{date}} / {{input.名前}} が使えます`}
+          >
+            <input
+              className="input small"
+              value={s.name}
+              onChange={(e) => onChange({ ...s, name: e.target.value })}
+            />
+          </Field>
+          <Field label="作る場所（任意）" hint="空欄なら対象のフォルダ">
+            <FolderInputBox value={s.dir} onChange={(dir) => onChange({ ...s, dir })} />
+          </Field>
+          {s.kind !== 'text' && (
+            <label className="wf-check">
+              <input
+                type="checkbox"
+                checked={s.withImages}
+                onChange={(e) => onChange({ ...s, withImages: e.target.checked })}
+              />
+              対象の画像を貼り付ける（
+              {s.kind === 'ppt'
+                ? '1 枚ずつスライドに'
+                : s.kind === 'word'
+                  ? '1 枚ずつページに'
+                  : 'シートに'}
+              ）
+            </label>
+          )}
+          <p className="muted small">
+            作ったファイルが、次の手順の対象になります（「開く」につなげると便利です）。
+          </p>
+        </>
+      )
+    case 'list':
+      return (
+        <>
+          <Field label="形式">
+            <Seg
+              value={s.format}
+              options={[
+                ['csv', 'CSV（Excel で開ける）'],
+                ['txt', 'テキスト']
+              ]}
+              onChange={(format) => onChange({ ...s, format })}
+            />
+          </Field>
+          <Field label="ファイル名" hint="{{date}} / {{input.名前}} が使えます">
+            <input
+              className="input small"
+              value={s.name}
+              onChange={(e) => onChange({ ...s, name: e.target.value })}
+            />
+          </Field>
+          <Field label="置く場所（任意）" hint="空欄なら対象のフォルダ">
+            <FolderInputBox value={s.dir} onChange={(dir) => onChange({ ...s, dir })} />
+          </Field>
+          <p className="muted small">
+            名前・フォルダ・サイズ・更新日時を書き出します。対象のファイルはそのまま次へ進みます。
+          </p>
         </>
       )
     case 'approve':
@@ -1157,6 +1400,16 @@ export function WorkflowEditor({
   /** 次に追加する場所 */
   const [insertLoc, setInsertLoc] = useState<Loc | null>(null)
   const [zoom, setZoom] = useState(1)
+  // 左の部品の絞り込み (名前・説明で探す)
+  const [partQuery, setPartQuery] = useState('')
+  const partsOf = (group: string): StepType[] => {
+    const q = partQuery.trim().toLowerCase()
+    return (Object.keys(STEP_INFO) as StepType[]).filter(
+      (t) =>
+        STEP_INFO[t].group === group &&
+        (!q || `${STEP_INFO[t].label} ${STEP_INFO[t].desc}`.toLowerCase().includes(q))
+    )
+  }
   const canvasRef = useRef<HTMLDivElement>(null)
   const folders = state?.folders ?? []
   const recipes = state?.recipes ?? []
@@ -1474,7 +1727,7 @@ export function WorkflowEditor({
           onClick={() => void run({ dry: true })}
           title="ファイルは変えずに、何をするかだけを確かめます"
         >
-          <Eye size={13} /> 試しに実行
+          <Eye size={13} /> <span className="btn-label">試しに実行</span>
         </button>
         <button
           className="btn small"
@@ -1482,12 +1735,18 @@ export function WorkflowEditor({
           onClick={() => void run({ stepMode: true })}
           title="1 つずつ止まりながら実行します（実際に実行します）"
         >
-          <StepForward size={13} /> ステップ実行
-        </button>
-        <button className="btn small" disabled={problems.size > 0} onClick={() => void run({})}>
-          <Play size={13} /> 今すぐ実行
+          <StepForward size={13} /> <span className="btn-label">ステップ実行</span>
         </button>
         <button
+          className="btn small"
+          title="今すぐ実行"
+          disabled={problems.size > 0}
+          onClick={() => void run({})}
+        >
+          <Play size={13} /> <span className="btn-label">今すぐ実行</span>
+        </button>
+        <button
+          title="共有用のファイルに書き出す"
           className="btn small"
           disabled={!saved}
           onClick={async () => {
@@ -1499,7 +1758,7 @@ export function WorkflowEditor({
             if (p) toast('success', `書き出しました: ${p}`)
           }}
         >
-          <Upload size={13} /> 書き出す
+          <Upload size={13} /> <span className="btn-label">書き出す</span>
         </button>
         <button className="btn small btn-primary" disabled={!dirty} onClick={() => void save()}>
           <Save size={13} /> 保存
@@ -1511,29 +1770,39 @@ export function WorkflowEditor({
       <div className="wf-body card">
         {/* 部品 */}
         <aside className="wf-palette">
-          {STEP_GROUPS.map((g) => (
+          <div className="wf-palette-search">
+            <Search size={12} />
+            <input
+              value={partQuery}
+              placeholder="部品を探す"
+              onChange={(e) => setPartQuery(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && setPartQuery('')}
+            />
+          </div>
+          {!STEP_GROUPS.some((g) => partsOf(g.id).length) && (
+            <p className="muted small wf-palette-none">見つかりません</p>
+          )}
+          {STEP_GROUPS.filter((g) => partsOf(g.id).length).map((g) => (
             <section key={g.id}>
               <h5>{g.label}</h5>
-              {(Object.keys(STEP_INFO) as StepType[])
-                .filter((t) => STEP_INFO[t].group === g.id)
-                .map((t) => {
-                  const Icon = STEP_ICON[t]
-                  return (
-                    <button
-                      key={t}
-                      className="wf-part"
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData(DRAG_TYPE, `new:${t}`)
-                        e.dataTransfer.effectAllowed = 'copy'
-                      }}
-                      onClick={() => insertStep(t)}
-                      title={`${STEP_INFO[t].desc}（クリックで追加・ドラッグで好きな位置へ）`}
-                    >
-                      <Icon size={13} /> {STEP_INFO[t].label}
-                    </button>
-                  )
-                })}
+              {partsOf(g.id).map((t) => {
+                const Icon = STEP_ICON[t]
+                return (
+                  <button
+                    key={t}
+                    className="wf-part"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(DRAG_TYPE, `new:${t}`)
+                      e.dataTransfer.effectAllowed = 'copy'
+                    }}
+                    onClick={() => insertStep(t)}
+                    title={`${STEP_INFO[t].desc}（クリックで追加・ドラッグで好きな位置へ）`}
+                  >
+                    <Icon size={13} /> {STEP_INFO[t].label}
+                  </button>
+                )
+              })}
             </section>
           ))}
         </aside>
@@ -1568,18 +1837,31 @@ export function WorkflowEditor({
               <div className="muted small">
                 {insertLoc.block ? 'レーンに' : ''}追加する部品を選んでください
               </div>
-              <div className="wf-pick-list">
-                {(Object.keys(STEP_INFO) as StepType[])
-                  .filter((t) => !(t === 'parallel' && insertLoc.block))
-                  .map((t) => {
-                    const Icon = STEP_ICON[t]
-                    return (
-                      <button key={t} className="wf-part" onClick={() => insertStep(t, insertLoc)}>
-                        <Icon size={13} /> {STEP_INFO[t].label}
-                      </button>
-                    )
-                  })}
-              </div>
+              {STEP_GROUPS.map((g) => {
+                const list = (Object.keys(STEP_INFO) as StepType[]).filter(
+                  (t) => STEP_INFO[t].group === g.id && !(t === 'parallel' && insertLoc.block)
+                )
+                return list.length ? (
+                  <div key={g.id} className="wf-pick-group">
+                    <h6>{g.label}</h6>
+                    <div className="wf-pick-list">
+                      {list.map((t) => {
+                        const Icon = STEP_ICON[t]
+                        return (
+                          <button
+                            key={t}
+                            className="wf-part"
+                            title={STEP_INFO[t].desc}
+                            onClick={() => insertStep(t, insertLoc)}
+                          >
+                            <Icon size={13} /> {STEP_INFO[t].label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null
+              })}
             </div>
           )}
           <div className="wf-flow-row" style={{ zoom }}>

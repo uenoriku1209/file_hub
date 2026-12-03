@@ -77,6 +77,28 @@ export function newStep(type: StepType): Step {
         type,
         cond: { mode: 'all', rules: [{ field: 'kind', op: 'is', value: 'image' }] }
       }
+    case 'if':
+      return {
+        id,
+        type,
+        cond: { mode: 'all', rules: [{ field: 'hasKind', op: 'is', value: 'ppt' }] }
+      }
+    case 'pick':
+      return { id, type, by: 'mtime', order: 'desc', limit: 1 }
+    case 'open':
+      return { id, type, what: 'folder' }
+    case 'mkdir':
+      return { id, type, parent: '', name: '{{date}}' }
+    case 'sort':
+      return { id, type, by: 'kind', dest: '' }
+    case 'cleanEmpty':
+      return { id, type, dest: '' }
+    case 'unzip':
+      return { id, type, dest: '', trashAfter: false }
+    case 'newDoc':
+      return { id, type, kind: 'ppt', dir: '', name: '{{date}}_資料', withImages: false }
+    case 'list':
+      return { id, type, dir: '', name: 'ファイル一覧_{{date}}', format: 'csv' }
     case 'move':
     case 'copy':
       return { id, type, dest: '', subfolder: '' }
@@ -296,7 +318,9 @@ export function problemsOf(w: Workflow, state: WorkflowState | null): Map<string
     if ((s.type === 'move' || s.type === 'copy') && !s.dest.trim())
       p.set(s.id, `${STEP_INFO[s.type].label}先のフォルダを指定してください`)
     if (s.type === 'command' && !s.command.trim()) p.set(s.id, 'コマンドを入力してください')
-    if (s.type === 'filter' && !s.cond.rules.length) p.set(s.id, '条件を追加してください')
+    if ((s.type === 'filter' || s.type === 'if') && !s.cond.rules.length)
+      p.set(s.id, '条件を追加してください')
+    if (s.type === 'mkdir' && !s.name.trim()) p.set(s.id, 'フォルダの名前を入力してください')
     if (s.type === 'recipe' && !state?.recipes.some((r) => r.id === s.recipeId))
       p.set(s.id, 'レシピを選んでください')
     if (s.type === 'recipe' && (!s.parentDir.trim() || !s.name.trim()))

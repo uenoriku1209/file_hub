@@ -122,7 +122,21 @@ export const isAutoTrigger = (t: Trigger): boolean => t.type !== 'manual'
 /* ---------------- 条件 ---------------- */
 
 export type CondField =
-  'kind' | 'ext' | 'name' | 'path' | 'size' | 'closed' | 'newer' | 'weekday' | 'hour'
+  | 'kind'
+  | 'ext'
+  | 'name'
+  | 'path'
+  | 'size'
+  | 'age'
+  | 'content'
+  | 'closed'
+  | 'newer'
+  | 'hasKind'
+  | 'hasName'
+  | 'count'
+  | 'gitChanges'
+  | 'weekday'
+  | 'hour'
 
 export interface CondRule {
   field: CondField
@@ -142,12 +156,50 @@ export const isGroup = (r: CondRule | CondGroup): r is CondGroup => 'mode' in r
 
 export type Step =
   | { id: string; type: 'filter'; cond: CondGroup }
+  /** 当てはまらなければ、ここで終わる (ファイルは絞らない) */
+  | { id: string; type: 'if'; cond: CondGroup }
+  | {
+      id: string
+      type: 'pick'
+      by: 'name' | 'mtime' | 'size'
+      order: 'asc' | 'desc'
+      /** 残す件数。0 ならすべて (並べ替えだけ) */
+      limit: number
+    }
   | { id: string; type: 'move'; dest: string; subfolder: string }
   | { id: string; type: 'copy'; dest: string; subfolder: string }
   | { id: string; type: 'rename'; pattern: string }
   | { id: string; type: 'zip'; dest: string }
   | { id: string; type: 'pdf'; dest: string; skipIfNewer: boolean }
   | { id: string; type: 'trash' }
+  | { id: string; type: 'open'; what: 'files' | 'folder' }
+  | {
+      id: string
+      type: 'mkdir'
+      /** 作る場所 (空なら対象のフォルダ) */
+      parent: string
+      name: string
+    }
+  | {
+      id: string
+      type: 'sort'
+      by: 'kind' | 'ext' | 'year' | 'month' | 'day'
+      /** 仕分け先 (空なら対象のフォルダ) */
+      dest: string
+    }
+  | { id: string; type: 'cleanEmpty'; dest: string }
+  | { id: string; type: 'unzip'; dest: string; trashAfter: boolean }
+  | {
+      id: string
+      type: 'newDoc'
+      kind: 'word' | 'excel' | 'ppt' | 'text'
+      /** 作る場所 (空なら対象のフォルダ) */
+      dir: string
+      name: string
+      /** 対象の画像を貼り付ける (Word / PowerPoint / Excel) */
+      withImages: boolean
+    }
+  | { id: string; type: 'list'; dir: string; name: string; format: 'csv' | 'txt' }
   | { id: string; type: 'gitCommit'; repo: string; message: string; scope: 'files' | 'all' }
   | { id: string; type: 'gitPush'; repo: string }
   | { id: string; type: 'gitPull'; repo: string }
@@ -183,7 +235,34 @@ export type Step =
 export type StepType = Step['type']
 
 /** 自動で動くとき、前に承認を挟む手順 */
-export const DANGER_STEPS: StepType[] = ['gitPush', 'command', 'trash']
+export const DANGER_STEPS: StepType[] = ['gitPush', 'command', 'trash', 'cleanEmpty']
+
+/** 出力先・作る場所を持つ手順 (手動で実行するときに、その場で選び直せる) */
+export const DEST_FIELD: Partial<Record<StepType, { key: string; label: string; empty: string }>> =
+  {
+    move: { key: 'dest', label: '移動先', empty: '(未指定)' },
+    copy: { key: 'dest', label: 'コピー先', empty: '(未指定)' },
+    zip: { key: 'dest', label: 'zip を置く場所', empty: '元のフォルダ' },
+    pdf: { key: 'dest', label: 'PDF を置く場所', empty: '元のフォルダ' },
+    unzip: { key: 'dest', label: '展開先', empty: '元のフォルダ' },
+    sort: { key: 'dest', label: '仕分け先', empty: '対象のフォルダ' },
+    cleanEmpty: { key: 'dest', label: '片付けるフォルダ', empty: '対象のフォルダ' },
+    mkdir: { key: 'parent', label: 'フォルダを作る場所', empty: '対象のフォルダ' },
+    newDoc: { key: 'dir', label: 'ファイルを作る場所', empty: '対象のフォルダ' },
+    list: { key: 'dir', label: '一覧を置く場所', empty: '対象のフォルダ' },
+    recipe: { key: 'parentDir', label: 'プロジェクトを作る場所', empty: '(未指定)' }
+  }
+
+/** 手順の出力先を、手動の実行で選んだものに置き換える */
+export function withDests(steps: Step[], dests: Record<string, string> | undefined): Step[] {
+  if (!dests || !Object.keys(dests).length) return steps
+  return steps.map((s) => {
+    if (s.type === 'parallel') return { ...s, lanes: s.lanes.map((l) => withDests(l, dests)) }
+    const f = DEST_FIELD[s.type]
+    const v = dests[s.id]
+    return f && v ? ({ ...s, [f.key]: v } as Step) : s
+  })
+}
 
 export interface Workflow {
   id: string
@@ -342,6 +421,12 @@ export interface RunOptions {
   stepMode?: boolean
   /** 手動の入力 */
   inputs?: Record<string, string>
+  /** 対象のフォルダ (丸ボタンから: Office / Code で開いているフォルダ) */
+  folder?: string
+  /** 対象のファイル (選んでいるファイルだけで実行するとき) */
+  files?: string[]
+  /** 手順の id → その場で選んだ出力先 */
+  dests?: Record<string, string>
 }
 
 /* ---------------- 部品の一覧 (画面の表示用) ---------------- */
@@ -349,20 +434,30 @@ export interface RunOptions {
 export const TRIGGER_INFO: Record<TriggerType, { label: string; desc: string }> = {
   file: { label: 'ファイルの変化', desc: '監視フォルダで追加・変更されたとき' },
   schedule: { label: '時刻・間隔', desc: '毎日決まった時刻・一定の間隔で' },
-  manual: { label: '手動のみ', desc: 'ボタン・丸ボタンから実行したときだけ' },
+  manual: { label: '手動のみ', desc: '一覧のボタン・右下の丸ボタンから実行したときだけ' },
   appStart: { label: 'アプリ起動時', desc: 'File Hub を開いたとき' }
 }
 
-type Group = 'flow' | 'file' | 'git' | 'dev' | 'other'
+type Group = 'flow' | 'file' | 'folder' | 'convert' | 'create' | 'git' | 'dev' | 'other'
 
 export const STEP_INFO: Record<
   StepType,
   { label: string; group: Group; desc: string; perm?: string }
 > = {
-  filter: { label: '条件', group: 'flow', desc: '当てはまるファイルだけ先へ進める' },
+  filter: { label: '絞り込む', group: 'flow', desc: '条件に当てはまるファイルだけ先へ進める' },
+  if: {
+    label: 'もし〜なら',
+    group: 'flow',
+    desc: 'フォルダの中身・件数・曜日などを見て、当てはまらなければ終わる'
+  },
+  pick: {
+    label: '並べ替えて選ぶ',
+    group: 'flow',
+    desc: '新しい順などに並べて、先頭の数件だけ残す'
+  },
   approve: { label: '承認を待つ', group: 'flow', desc: '承認されるまで止めて待つ' },
-  parallel: { label: '並列', group: 'flow', desc: 'いくつかの流れを同時に進める' },
   wait: { label: '待つ', group: 'flow', desc: '指定した秒数だけ待つ' },
+  parallel: { label: '並列', group: 'flow', desc: 'いくつかの流れを同時に進める' },
   move: { label: '移動', group: 'file', desc: 'フォルダへ移す', perm: 'ファイルの移動' },
   copy: {
     label: 'コピー',
@@ -376,23 +471,64 @@ export const STEP_INFO: Record<
     desc: '日付や番号を付けた名前にする',
     perm: 'ファイルの移動'
   },
-  zip: {
-    label: 'zip に圧縮',
-    group: 'file',
-    desc: 'まとめて 1 つの zip にする',
-    perm: 'ファイルの書き込み'
-  },
-  pdf: {
-    label: 'PDF に変換',
-    group: 'file',
-    desc: 'Office 文書・画像を PDF にする',
-    perm: 'ファイルの書き込み'
-  },
   trash: {
     label: 'ごみ箱へ',
     group: 'file',
     desc: 'ファイルをごみ箱に移す',
     perm: 'ファイルの削除'
+  },
+  open: {
+    label: '開く',
+    group: 'file',
+    desc: 'ファイルをアプリで開く・フォルダをエクスプローラーで表示する'
+  },
+  mkdir: {
+    label: 'フォルダを作る',
+    group: 'folder',
+    desc: '日付などの名前でフォルダを作る（後の手順で {{newFolder}} と書ける）',
+    perm: 'ファイルの書き込み'
+  },
+  sort: {
+    label: '仕分ける',
+    group: 'folder',
+    desc: '種類・拡張子・日付ごとのフォルダへ分けて移す',
+    perm: 'ファイルの移動'
+  },
+  cleanEmpty: {
+    label: '空フォルダを掃除',
+    group: 'folder',
+    desc: '中身のないフォルダをごみ箱へ移す',
+    perm: 'ファイルの削除'
+  },
+  pdf: {
+    label: 'PDF に変換',
+    group: 'convert',
+    desc: 'Office 文書・画像を PDF にする',
+    perm: 'ファイルの書き込み'
+  },
+  zip: {
+    label: 'zip に圧縮',
+    group: 'convert',
+    desc: 'まとめて 1 つの zip にする',
+    perm: 'ファイルの書き込み'
+  },
+  unzip: {
+    label: '展開',
+    group: 'convert',
+    desc: 'zip などの圧縮ファイルを展開する',
+    perm: 'ファイルの書き込み'
+  },
+  newDoc: {
+    label: '新しいファイル',
+    group: 'create',
+    desc: 'Word・Excel・PowerPoint・テキストを作る（対象の画像を貼り付けることも）',
+    perm: 'ファイルの書き込み'
+  },
+  list: {
+    label: '一覧を書き出す',
+    group: 'create',
+    desc: '対象のファイルの名前・サイズ・更新日時を CSV / テキストにする',
+    perm: 'ファイルの書き込み'
   },
   gitCommit: { label: 'git commit', group: 'git', desc: '変更を記録する', perm: 'git' },
   gitPush: {
@@ -415,7 +551,7 @@ export const STEP_INFO: Record<
   },
   command: {
     label: 'コマンド実行',
-    group: 'other',
+    group: 'dev',
     desc: 'ターミナルのコマンドを実行する',
     perm: 'コマンドの実行'
   },
@@ -423,11 +559,23 @@ export const STEP_INFO: Record<
 }
 
 export const STEP_GROUPS: { id: Group; label: string }[] = [
-  { id: 'flow', label: '流れ' },
+  { id: 'flow', label: '流れ・条件' },
   { id: 'file', label: 'ファイル' },
+  { id: 'folder', label: 'フォルダ・整理' },
+  { id: 'convert', label: '変換・圧縮' },
+  { id: 'create', label: '作成・書き出し' },
   { id: 'git', label: 'Git' },
-  { id: 'dev', label: '開発環境' },
-  { id: 'other', label: 'その他' }
+  { id: 'dev', label: '開発' },
+  { id: 'other', label: 'お知らせ' }
+]
+
+export type CondGroupId = 'file' | 'state' | 'folder' | 'time'
+
+export const COND_GROUPS: { id: CondGroupId; label: string }[] = [
+  { id: 'file', label: 'ファイル' },
+  { id: 'state', label: 'ファイルの状態' },
+  { id: 'folder', label: 'フォルダ・全体' },
+  { id: 'time', label: '日時' }
 ]
 
 export const COND_FIELDS: {
@@ -435,7 +583,9 @@ export const COND_FIELDS: {
   label: string
   ops: { id: string; label: string }[]
   hint?: string
+  /** ファイルごとに見る (false なら実行全体で 1 回だけ見る) */
   perFile: boolean
+  group: CondGroupId
 }[] = [
   {
     id: 'kind',
@@ -444,7 +594,8 @@ export const COND_FIELDS: {
       { id: 'is', label: 'が' },
       { id: 'not', label: 'でない' }
     ],
-    perFile: true
+    perFile: true,
+    group: 'file'
   },
   {
     id: 'ext',
@@ -454,7 +605,8 @@ export const COND_FIELDS: {
       { id: 'not', label: 'でない' }
     ],
     hint: 'png, jpg',
-    perFile: true
+    perFile: true,
+    group: 'file'
   },
   {
     id: 'name',
@@ -466,7 +618,8 @@ export const COND_FIELDS: {
       { id: 'glob', label: 'に一致 (*)' },
       { id: 'not', label: 'を含まない' }
     ],
-    perFile: true
+    perFile: true,
+    group: 'file'
   },
   {
     id: 'path',
@@ -476,7 +629,8 @@ export const COND_FIELDS: {
       { id: 'not', label: 'の中にない' }
     ],
     hint: '提出',
-    perFile: true
+    perFile: true,
+    group: 'file'
   },
   {
     id: 'size',
@@ -485,15 +639,87 @@ export const COND_FIELDS: {
       { id: 'gt', label: 'より大きい' },
       { id: 'lt', label: 'より小さい' }
     ],
-    perFile: true
+    perFile: true,
+    group: 'state'
   },
-  { id: 'closed', label: 'アプリで閉じている', ops: [{ id: 'is', label: '' }], perFile: true },
+  {
+    id: 'age',
+    label: '更新から (日)',
+    ops: [
+      { id: 'lt', label: '日以内に更新' },
+      { id: 'gt', label: '日以上たっている' }
+    ],
+    hint: '7',
+    perFile: true,
+    group: 'state'
+  },
+  {
+    id: 'content',
+    label: '中身の文字',
+    ops: [
+      { id: 'contains', label: 'を含む' },
+      { id: 'not', label: 'を含まない' }
+    ],
+    hint: '請求書',
+    perFile: true,
+    group: 'state'
+  },
+  {
+    id: 'closed',
+    label: 'アプリで閉じている',
+    ops: [{ id: 'is', label: '' }],
+    perFile: true,
+    group: 'state'
+  },
   {
     id: 'newer',
     label: '出力より新しい',
     ops: [{ id: 'is', label: '' }],
     hint: 'pdf',
-    perFile: true
+    perFile: true,
+    group: 'state'
+  },
+  {
+    id: 'hasKind',
+    label: 'フォルダに次の種類',
+    ops: [
+      { id: 'is', label: 'がある' },
+      { id: 'not', label: 'がない' }
+    ],
+    perFile: false,
+    group: 'folder'
+  },
+  {
+    id: 'hasName',
+    label: 'フォルダに次の名前',
+    ops: [
+      { id: 'is', label: 'がある' },
+      { id: 'not', label: 'がない' }
+    ],
+    hint: '*.pptx, 提出用*',
+    perFile: false,
+    group: 'folder'
+  },
+  {
+    id: 'count',
+    label: '対象の件数',
+    ops: [
+      { id: 'gt', label: '件以上' },
+      { id: 'lt', label: '件未満' }
+    ],
+    hint: '1',
+    perFile: false,
+    group: 'folder'
+  },
+  {
+    id: 'gitChanges',
+    label: 'git の未記録の変更',
+    ops: [
+      { id: 'is', label: 'がある' },
+      { id: 'not', label: 'がない' }
+    ],
+    perFile: false,
+    group: 'folder'
   },
   {
     id: 'weekday',
@@ -503,7 +729,8 @@ export const COND_FIELDS: {
       { id: 'not', label: 'でない' }
     ],
     hint: '月,火,水,木,金',
-    perFile: false
+    perFile: false,
+    group: 'time'
   },
   {
     id: 'hour',
@@ -512,7 +739,8 @@ export const COND_FIELDS: {
       { id: 'gt', label: '以降' },
       { id: 'lt', label: 'より前' }
     ],
-    perFile: false
+    perFile: false,
+    group: 'time'
   }
 ]
 
@@ -523,11 +751,53 @@ export function fillTemplate(t: string, vars: Record<string, string>): string {
   return t.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, k: string) => (k in vars ? vars[k] : m))
 }
 
+export const PICK_BY: Record<Extract<Step, { type: 'pick' }>['by'], string> = {
+  name: '名前',
+  mtime: '更新日時',
+  size: 'サイズ'
+}
+export const SORT_BY: Record<Extract<Step, { type: 'sort' }>['by'], string> = {
+  kind: '種類',
+  ext: '拡張子',
+  year: '年',
+  month: '年月',
+  day: '日付'
+}
+export const DOC_KIND: Record<Extract<Step, { type: 'newDoc' }>['kind'], string> = {
+  word: 'Word',
+  excel: 'Excel',
+  ppt: 'PowerPoint',
+  text: 'テキスト'
+}
+
 /** 手順の一行説明 */
 export function stepSummary(s: Step, recipes: Recipe[] = []): string {
   switch (s.type) {
     case 'filter':
+    case 'if':
       return condSummary(s.cond) || '条件なし'
+    case 'pick': {
+      const big = s.by === 'mtime' ? '新しい' : s.by === 'size' ? '大きい' : '後ろの'
+      const small = s.by === 'mtime' ? '古い' : s.by === 'size' ? '小さい' : '前の'
+      return (
+        `${PICK_BY[s.by]}の${s.order === 'desc' ? big : small}順` +
+        (s.limit > 0 ? `・先頭 ${s.limit} 件` : '')
+      )
+    }
+    case 'open':
+      return s.what === 'files' ? '対象のファイルをアプリで開く' : 'フォルダを表示する'
+    case 'mkdir':
+      return s.name || '(名前未指定)'
+    case 'sort':
+      return `${SORT_BY[s.by]}ごとのフォルダへ`
+    case 'cleanEmpty':
+      return s.dest || '対象のフォルダ'
+    case 'unzip':
+      return (s.dest || '元のフォルダに展開') + (s.trashAfter ? '・元はごみ箱へ' : '')
+    case 'newDoc':
+      return `${DOC_KIND[s.kind]}: ${s.name || '(名前未指定)'}`
+    case 'list':
+      return `${s.name || 'ファイル一覧'}.${s.format}`
     case 'move':
     case 'copy':
       return (s.dest || '(フォルダ未指定)') + (s.subfolder ? `\\${s.subfolder}` : '')
@@ -565,13 +835,20 @@ export function condSummary(g: CondGroup): string {
     const f = COND_FIELDS.find((x) => x.id === r.field)
     if (!f) return ''
     const op = f.ops.find((o) => o.id === r.op)?.label ?? ''
-    if (r.field === 'kind') {
-      const k = r.value
+    const kinds = (): string =>
+      r.value
         .split(',')
+        .filter(Boolean)
         .map((v) => FILE_KINDS.find((x) => x.id === v.trim())?.label ?? v)
         .join('・')
-      return `種類${op}${k}`
-    }
+    if (r.field === 'kind') return `種類${op}${kinds()}`
+    if (r.field === 'hasKind') return `フォルダに${kinds() || '(種類未選択)'}${op}`
+    if (r.field === 'hasName') return `フォルダに「${r.value || '*'}」${op}`
+    if (r.field === 'gitChanges') return `git の変更${op}`
+    if (r.field === 'age')
+      return r.op === 'lt' ? `${r.value || 0} 日以内に更新` : `更新から ${r.value || 0} 日以上`
+    if (r.field === 'count') return `対象が ${r.value || 0} ${op}`
+    if (r.field === 'content') return `中身に「${r.value}」${op}`
     if (r.field === 'closed') return '閉じている'
     if (r.field === 'newer') return `${r.value || 'pdf'} より新しい`
     return `${f.label}${r.value ? ` ${r.value} ` : ''}${op}`

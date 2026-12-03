@@ -3,7 +3,7 @@
  * 監視フォルダの変化・時刻・手動などのきっかけで、手順を左から順に実行する。
  * 並列ブロックではレーンを同時に進め、承認・ステップ実行では止まって画面からの指示を待つ
  */
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import { isPopup, mainWindow, notify } from './notifier'
 import { execFile, spawn } from 'child_process'
 import { watch, existsSync, promises as fs, type FSWatcher } from 'fs'
@@ -12,11 +12,15 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'path'
 import {
   copyPaths,
   compressPaths,
+  extractArchive,
   movePaths,
   renamePath,
   trashPaths,
-  uniquePath
+  uniquePath,
+  ARCHIVE_EXTS
 } from './fileManage'
+import { createFile } from './creators'
+import { extractText, isIndexable } from './ai'
 import { convertToPdf } from './pdfConvert'
 import { gitAddRemote, gitCommit, gitPull, gitPush, gitStatus } from './git'
 import { createProject, packageAction } from './devenv'
@@ -24,13 +28,15 @@ import { pdfKindOf } from '../shared/pdf'
 import type { DevLog } from '../shared/devenv'
 import {
   allSteps,
-  COND_FIELDS,
+  condSummary,
   DANGER_STEPS,
   fillTemplate,
+  FILE_KINDS,
   isGroup,
   kindOfExt,
   STEP_INFO,
   WEEKDAYS,
+  withDests,
   type CondGroup,
   type CondRule,
   type FileEvent,
@@ -463,12 +469,40 @@ async function filesIn(folderId?: string, limit = 500): Promise<string[]> {
     .map((d) => join(f.path, d.name))
 }
 
+/** 指定したフォルダ直下のファイル (丸ボタンから: 開いているフォルダ) */
+async function filesInPath(dir: string, limit = 500): Promise<string[]> {
+  const list = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+  return list
+    .filter((d) => d.isFile() && !ignored(d.name))
+    .slice(0, limit)
+    .map((d) => join(dir, d.name))
+}
+
 async function runFromFolder(
   w: Workflow,
   cause: string,
   o: RunOptions & { auto?: boolean } = {}
 ): Promise<WorkflowRun> {
   const t = w.trigger
+  // その場で選んだフォルダ・ファイルがあれば、そちらを使う
+  if (o.folder || o.files?.length) {
+    const folder = o.folder ? resolve(o.folder) : undefined
+    if (folder && !existsSync(folder)) throw new Error(`フォルダが見つかりません: ${folder}`)
+    const files = o.files?.length
+      ? o.files.filter((f) => existsSync(f)).map((f) => resolve(f))
+      : await filesInPath(folder!)
+    const where = o.files?.length
+      ? `選んだ ${files.length} 件`
+      : `${basename(folder!) || folder} の ${files.length} 件`
+    return runWorkflow(w, {
+      ...o,
+      files,
+      removed: [],
+      cause: `${cause}（${where}）`,
+      auto: o.auto ?? false,
+      folderPath: folder ?? (files[0] ? dirname(files[0]) : undefined)
+    })
+  }
   const files = t.type === 'file' ? [] : await filesIn(t.folderId)
   return runWorkflow(w, { ...o, files, removed: [], cause, auto: o.auto ?? true })
 }
@@ -481,11 +515,27 @@ interface Verdict {
 }
 
 function ruleLabel(r: CondRule): string {
-  const f = COND_FIELDS.find((x) => x.id === r.field)
-  const op = f?.ops.find((o) => o.id === r.op)?.label ?? ''
   if (r.field === 'closed') return 'アプリで開いている'
   if (r.field === 'newer') return `${r.value || 'pdf'} の方が新しい`
-  return `${f?.label ?? r.field} ${r.value} ${op} に当てはまらない`
+  return `「${condSummary({ mode: 'all', rules: [r] })}」に当てはまらない`
+}
+
+/** 対象のフォルダ (その場で選んだフォルダ・監視フォルダ・最初のファイルのフォルダ) */
+function baseDir(ctx: RunCtx): string | undefined {
+  return ctx.folder?.path ?? (ctx.files[0] ? dirname(ctx.files[0]) : undefined)
+}
+
+/** 対象のフォルダ直下にある名前 (1 回の実行の中では 1 度だけ読む) */
+async function folderNames(ctx: RunCtx): Promise<string[]> {
+  const dir = baseDir(ctx)
+  if (!dir) return []
+  ctx.dirCache ??= new Map()
+  const hit = ctx.dirCache.get(dir)
+  if (hit) return hit
+  const list = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+  const names = list.filter((d) => d.isFile() && !ignored(d.name)).map((d) => d.name)
+  ctx.dirCache.set(dir, names)
+  return names
 }
 
 async function evalRule(r: CondRule, file: string | null, ctx: RunCtx): Promise<boolean> {
@@ -499,6 +549,31 @@ async function evalRule(r: CondRule, file: string | null, ctx: RunCtx): Promise<
     const h = new Date().getHours()
     const v = Number(r.value)
     return r.op === 'gt' ? h >= v : h < v
+  }
+  if (r.field === 'count') {
+    const n = ctx.files.length + ctx.removed.length
+    const v = Number(r.value) || 0
+    return r.op === 'gt' ? n >= v : n < v
+  }
+  if (r.field === 'hasKind' || r.field === 'hasName') {
+    const names = await folderNames(ctx)
+    const hit = names.some((n) =>
+      r.field === 'hasKind'
+        ? list.includes(kindOfExt(extname(n).slice(1)) ?? '')
+        : r.value
+            .split(/[,、]/)
+            .map((p) => p.trim())
+            .filter(Boolean)
+            .some((p) => globMatch(p.includes('*') ? p : `*${p}*`, n))
+    )
+    return hit !== neg
+  }
+  if (r.field === 'gitChanges') {
+    const from = baseDir(ctx)
+    const root = from ? findRepoRoot(from) : null
+    if (!root) return neg // リポジトリでなければ「変更はない」
+    const st = await gitStatus(root).catch(() => null)
+    return !!st?.files?.length !== neg
   }
   if (!file) return true // ファイルが無いきっかけでは、ファイルの条件は見ない
   const name = basename(file)
@@ -531,6 +606,20 @@ async function evalRule(r: CondRule, file: string | null, ctx: RunCtx): Promise<
       if (!st) return false
       const kb = st.size / 1024
       return r.op === 'gt' ? kb > Number(r.value) : kb < Number(r.value)
+    }
+    case 'age': {
+      const st = await fs.stat(file).catch(() => null)
+      if (!st) return false
+      const days = (Date.now() - st.mtimeMs) / 86_400_000
+      return r.op === 'lt' ? days <= Number(r.value) : days >= Number(r.value)
+    }
+    case 'content': {
+      if (!v) return true
+      if (!isIndexable(file)) return neg // 文字を取り出せない形式は「含まない」
+      const st = await fs.stat(file).catch(() => null)
+      if (!st || st.size > 30 * 1024 * 1024) return neg
+      const text = await extractText(file, 400_000).catch(() => '')
+      return text.toLowerCase().includes(v) !== neg
     }
     case 'closed':
       return !isLocked(file)
@@ -576,6 +665,8 @@ interface StartInput {
   inputs?: Record<string, string>
   /** この番号の手順から始める (途中から再実行) */
   startIndex?: number
+  /** 対象のフォルダ (監視フォルダの代わりに使う) */
+  folderPath?: string
 }
 
 /** レーンをまたいで共有する、実行全体の制御 */
@@ -601,6 +692,10 @@ interface RunCtx {
   /** 後の手順で使う出力先 (「出力より新しい」の判定用) */
   outDirs: string[]
   lane?: number
+  /** 「フォルダを作る」で作ったフォルダ ({{newFolder}}) */
+  newFolder?: string
+  /** 条件で読んだフォルダの中身 */
+  dirCache?: Map<string, string[]>
 }
 
 interface StepResult {
@@ -692,6 +787,7 @@ function vars(ctx: RunCtx): Record<string, string> {
     file: ctx.files[0] ?? '',
     name: names[0] ?? '',
     folder: ctx.folder?.path ?? '',
+    newFolder: ctx.newFolder ?? '',
     project: ctx.project ?? '',
     workflow: ctx.wf.name,
     'files.quoted': ctx.files.map(q).join(' ')
@@ -711,6 +807,51 @@ function fileVars(p: string, i: number): Record<string, string> {
 
 const need = (files: string[]): void => {
   if (!files.length) throw new SkipError('対象のファイルがありません')
+}
+
+const isArchive = (f: string): boolean => ARCHIVE_EXTS.includes(extname(f).slice(1).toLowerCase())
+
+/** 「仕分ける」で入れるフォルダの名前 */
+async function sortFolderOf(f: string, by: Extract<Step, { type: 'sort' }>['by']): Promise<string> {
+  const ext = extname(f).slice(1).toLowerCase()
+  if (by === 'kind') return FILE_KINDS.find((k) => k.exts.includes(ext))?.label ?? 'その他'
+  if (by === 'ext') return ext ? ext.toUpperCase() : '拡張子なし'
+  const st = await fs.stat(f).catch(() => null)
+  const d = new Date(st?.mtimeMs ?? Date.now())
+  if (by === 'year') return String(d.getFullYear())
+  if (by === 'month') return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`
+  return dateVars(d).date
+}
+
+/** 中身のないフォルダ (中に空のフォルダしかないものも含む)。いちばん上のものだけ返す */
+async function emptyFolders(root: string): Promise<string[]> {
+  const JUNK = /^(thumbs\.db|desktop\.ini|\.ds_store)$/i
+  const found: string[] = []
+  let seen = 0
+  // 戻り値: そのフォルダが空か
+  async function walk(d: string, depth: number): Promise<boolean> {
+    if (++seen > 20000 || depth > 12) return false
+    const list = await fs.readdir(d, { withFileTypes: true }).catch(() => null)
+    if (!list) return false
+    let empty = true
+    const emptyKids: string[] = []
+    for (const e of list) {
+      const p = join(d, e.name)
+      if (e.isDirectory()) {
+        if (ignored(p) || e.name.startsWith('.')) {
+          empty = false
+          continue
+        }
+        if (await walk(p, depth + 1)) emptyKids.push(p)
+        else empty = false
+      } else if (!JUNK.test(e.name)) empty = false
+    }
+    // 自分ごと空なら親にまかせる (いちばん上だけを消す)
+    if (!empty || depth === 0) found.push(...emptyKids)
+    return empty
+  }
+  await walk(root, 0)
+  return found
 }
 
 function resolveDir(t: string, ctx: RunCtx): string {
@@ -944,6 +1085,42 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
         (why.length ? `\n${why.join('\n')}` : '')
       return keep.length || ctx.removed.length ? { message: msg } : { message: msg, stop: true }
     }
+    case 'if': {
+      const v = await evalGroup(s.cond, null, ctx)
+      return v.ok
+        ? { message: `当てはまったので続けます（${condSummary(s.cond)}）` }
+        : { message: `${v.why ?? '当てはまりません'}。ここで終わります`, stop: true }
+    }
+    case 'pick': {
+      need(ctx.files)
+      const info = await Promise.all(
+        ctx.files.map(async (f) => ({ f, st: await fs.stat(f).catch(() => null) }))
+      )
+      const key = (x: (typeof info)[number]): number | string =>
+        s.by === 'name'
+          ? basename(x.f).toLowerCase()
+          : s.by === 'size'
+            ? (x.st?.size ?? 0)
+            : (x.st?.mtimeMs ?? 0)
+      info.sort((a, b) => {
+        const ka = key(a)
+        const kb = key(b)
+        const c =
+          typeof ka === 'string'
+            ? ka.localeCompare(kb as string, 'ja', { numeric: true })
+            : ka - (kb as number)
+        return s.order === 'desc' ? -c : c
+      })
+      const total = info.length
+      const kept = s.limit > 0 ? info.slice(0, s.limit) : info
+      ctx.files = kept.map((x) => x.f)
+      const shown = ctx.files.slice(0, 3).map((f) => basename(f))
+      return {
+        message:
+          `${total} 件を並べ替えて ${ctx.files.length} 件を残しました` +
+          (shown.length ? `\n${shown.join(', ')}${ctx.files.length > 3 ? ' …' : ''}` : '')
+      }
+    }
     case 'wait':
       if (!dry) {
         const end = Date.now() + Math.min(3600, Math.max(0, s.sec)) * 1000
@@ -1073,6 +1250,236 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
       const n = ctx.files.length
       ctx.files = []
       return { message: `${n} 件をごみ箱に移しました` }
+    }
+    case 'open': {
+      if (s.what === 'folder') {
+        const dir = ctx.newFolder ?? baseDir(ctx)
+        if (!dir) throw new SkipError('表示するフォルダがありません')
+        if (dry) return { message: `${dir} を表示します` }
+        if (!ctx.newFolder && ctx.files[0] && existsSync(ctx.files[0]))
+          shell.showItemInFolder(ctx.files[0])
+        else await shell.openPath(dir)
+        return { message: `${dir} を表示しました` }
+      }
+      need(ctx.files)
+      const list = ctx.files.slice(0, 10)
+      const more = ctx.files.length - list.length
+      if (dry)
+        return {
+          message: `${list.length} 件を開きます${more ? `（多すぎるため残り ${more} 件は開きません）` : ''}`
+        }
+      const errs: string[] = []
+      for (const f of list) {
+        const e = await shell.openPath(f)
+        if (e) errs.push(`${basename(f)}: ${e}`)
+      }
+      if (errs.length === list.length) throw new Error(errs.slice(0, 3).join('\n'))
+      return {
+        message:
+          `${list.length - errs.length} 件を開きました` +
+          (more ? `（多すぎるため残り ${more} 件は開いていません）` : '') +
+          (errs.length ? `\n${errs.slice(0, 3).join('\n')}` : '')
+      }
+    }
+    case 'mkdir': {
+      const parent = resolveDir(s.parent, ctx) || baseDir(ctx) || homedir()
+      const name = fillTemplate(s.name.trim() || '{{date}}', vars(ctx))
+        .replace(/[:*?"<>|]/g, '_')
+        .trim()
+      if (!name) throw new Error('フォルダの名前を指定してください')
+      const dir = join(parent, name)
+      const had = existsSync(dir)
+      ctx.newFolder = dir
+      if (dry)
+        return { message: had ? `${dir} はもうあるので、そのまま使います` : `${dir} を作ります` }
+      if (!had) {
+        markSelfTree(dir, 15_000)
+        await fs.mkdir(dir, { recursive: true })
+        ctx.touched.add(dir)
+      }
+      return { message: had ? `${dir} はもうあったので、そのまま使います` : `${dir} を作りました` }
+    }
+    case 'sort': {
+      need(ctx.files)
+      const root = resolveDir(s.dest, ctx) || baseDir(ctx)
+      if (!root) throw new Error('仕分け先のフォルダを指定してください')
+      const groups = new Map<string, string[]>()
+      for (const f of ctx.files) {
+        const sub = await sortFolderOf(f, s.by)
+        if (norm(dirname(f)) === norm(join(root, sub))) continue // もう仕分け済み
+        groups.set(sub, [...(groups.get(sub) ?? []), f])
+      }
+      if (!groups.size) throw new SkipError('仕分けるファイルがありません（すべて仕分け済み）')
+      const lines = [...groups].map(([sub, l]) => `${sub}: ${l.length} 件`)
+      if (dry) {
+        ctx.files = [...groups].flatMap(([sub, l]) => l.map((f) => join(root, sub, basename(f))))
+        return {
+          message: `${groups.size} 個のフォルダに仕分けます\n${lines.slice(0, 6).join('\n')}`
+        }
+      }
+      const out: string[] = []
+      for (const [sub, l] of groups) {
+        const dest = join(root, sub)
+        await fs.mkdir(dest, { recursive: true })
+        markSelf(l)
+        const moved = await movePaths(l, dest)
+        markSelf(moved)
+        l.forEach((p) => ctx.touched.add(p))
+        moved.forEach((p) => ctx.touched.add(p))
+        out.push(...moved)
+      }
+      ctx.files = out
+      return {
+        message: `${groups.size} 個のフォルダに仕分けました\n${lines.slice(0, 6).join('\n')}`
+      }
+    }
+    case 'cleanEmpty': {
+      const root = resolveDir(s.dest, ctx) || baseDir(ctx)
+      if (!root || !existsSync(root)) throw new Error('片付けるフォルダが見つかりません')
+      const empty = await emptyFolders(root)
+      if (!empty.length) throw new SkipError('空のフォルダはありませんでした')
+      const shown = empty.slice(0, 5).map((d) => relative(root, d) || basename(d))
+      if (dry)
+        return {
+          message: `${empty.length} 個の空のフォルダをごみ箱に移します\n${shown.join('\n')}`
+        }
+      markSelf(empty)
+      await trashPaths(empty)
+      return {
+        message: `${empty.length} 個の空のフォルダをごみ箱に移しました\n${shown.join('\n')}`
+      }
+    }
+    case 'unzip': {
+      need(ctx.files)
+      const archives = ctx.files.filter((f) => isArchive(f))
+      if (!archives.length) throw new SkipError('展開できる圧縮ファイルがありません')
+      const dest = resolveDir(s.dest, ctx)
+      if (dry)
+        return {
+          message:
+            `${archives.length} 件を展開します${dest ? `（${dest}）` : ''}` +
+            (s.trashAfter ? '・元の圧縮ファイルはごみ箱へ' : '')
+        }
+      const out: string[] = []
+      for (const a of archives) {
+        markSelfTree(dirname(a), 30_000)
+        let dir = await extractArchive(a)
+        if (dest) {
+          await fs.mkdir(dest, { recursive: true })
+          ;[dir] = await movePaths([dir], dest)
+        }
+        ctx.touched.add(dir)
+        out.push(dir)
+        if (s.trashAfter) {
+          markSelf([a])
+          await trashPaths([a])
+        }
+      }
+      ctx.files = out
+      return {
+        message: `${out.length} 件を展開しました\n${out
+          .slice(0, 3)
+          .map((d) => basename(d))
+          .join(', ')}`
+      }
+    }
+    case 'newDoc': {
+      const dir = resolveDir(s.dir, ctx) || baseDir(ctx) || homedir()
+      const name = fillTemplate(s.name.trim() || '新規ファイル_{{date}}', vars(ctx))
+      const images = s.withImages
+        ? ctx.files.filter((f) => /\.(png|jpe?g|gif|bmp)$/i.test(f)).slice(0, 200)
+        : []
+      const kindLabel = { word: 'Word', excel: 'Excel', ppt: 'PowerPoint', text: 'テキスト' }[
+        s.kind
+      ]
+      if (dry)
+        return {
+          message: `${dir} に ${kindLabel}「${name}」を作ります${images.length ? `（画像 ${images.length} 枚）` : ''}`
+        }
+      await fs.mkdir(dir, { recursive: true })
+      let out: string
+      if (s.kind === 'text') {
+        const file = extname(name) ? name : `${name}.txt`
+        out = await uniquePath(dir, file.replace(/[\\/:*?"<>|]/g, '_'))
+        await fs.writeFile(out, '')
+      } else if (s.kind === 'word')
+        out = await createFile({
+          kind: 'word',
+          dir,
+          fileName: name,
+          title: '',
+          body: '',
+          pageCount: 1,
+          images,
+          imagePlacement: 'perPage',
+          imageMaxWidth: 500
+        })
+      else if (s.kind === 'excel')
+        out = await createFile({
+          kind: 'excel',
+          dir,
+          fileName: name,
+          sheets: [{ name: 'Sheet1' }],
+          headers: '',
+          freezeHeader: false,
+          images,
+          imageSheet: 0
+        })
+      else
+        out = await createFile({
+          kind: 'ppt',
+          dir,
+          fileName: name,
+          layout: '16x9',
+          slides: [{ title: '' }],
+          images,
+          imagePlacement: 'newSlides'
+        })
+      markSelf([out])
+      ctx.touched.add(out)
+      ctx.files = [out]
+      return {
+        message: `${basename(out)} を作りました${images.length ? `（画像 ${images.length} 枚）` : ''}`
+      }
+    }
+    case 'list': {
+      need(ctx.files)
+      const dir = resolveDir(s.dir, ctx) || baseDir(ctx) || homedir()
+      const name = fillTemplate(s.name.trim() || 'ファイル一覧_{{date}}', vars(ctx)).replace(
+        /[\\/:*?"<>|]/g,
+        '_'
+      )
+      if (dry)
+        return {
+          message: `${ctx.files.length} 件の一覧を ${dir} に ${name}.${s.format} として書き出します`
+        }
+      const rows = await Promise.all(
+        ctx.files.map(async (f) => {
+          const st = await fs.stat(f).catch(() => null)
+          const d = st ? new Date(st.mtimeMs) : null
+          return {
+            name: basename(f),
+            folder: dirname(f),
+            kb: st ? (st.size / 1024).toFixed(1) : '',
+            at: d ? `${dateVars(d).date} ${pad(d.getHours())}:${pad(d.getMinutes())}` : ''
+          }
+        })
+      )
+      const csv = (v: string): string => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+      const text =
+        s.format === 'csv'
+          ? '﻿' +
+            [
+              '名前,フォルダ,サイズ(KB),更新日時',
+              ...rows.map((r) => [r.name, r.folder, r.kb, r.at].map(csv).join(','))
+            ].join('\r\n')
+          : rows.map((r) => `${r.name}\t${r.kb} KB\t${r.at}\t${r.folder}`).join('\r\n')
+      await fs.mkdir(dir, { recursive: true })
+      const out = await uniquePath(dir, `${name}.${s.format}`)
+      markSelf([out])
+      await fs.writeFile(out, text, 'utf8')
+      ctx.touched.add(out)
+      return { message: `${rows.length} 件の一覧を ${basename(out)} に書き出しました` }
     }
     case 'gitCommit': {
       const root = repoOf(s, ctx)
@@ -1316,7 +1723,9 @@ async function runWorkflow(w: Workflow, input: StartInput): Promise<WorkflowRun>
     dry,
     auto: input.auto,
     inputs: input.inputs ?? {},
-    folder: folderOf('folderId' in t ? t.folderId : undefined),
+    folder: input.folderPath
+      ? { id: '', path: input.folderPath }
+      : folderOf('folderId' in t ? t.folderId : undefined),
     outDirs: []
   }
   activeRuns.set(run.id, ctx)
@@ -1425,12 +1834,15 @@ export async function saveFolders(folders: WatchFolder[]): Promise<WorkflowState
 
 /** 手動で実行する。終わるまで待たずに、始めた実行を返す */
 export async function runNow(id: string, o: RunOptions = {}): Promise<WorkflowRun> {
-  const w = data.workflows.find((x) => x.id === id)
-  if (!w) throw new Error('ワークフローが見つかりません')
+  const saved = data.workflows.find((x) => x.id === id)
+  if (!saved) throw new Error('ワークフローが見つかりません')
+  // その場で選んだ出力先は、この実行だけに使う (保存はしない)
+  const w = o.dests ? { ...saved, steps: withDests(saved.steps, o.dests) } : saved
   const t = w.trigger
   const label = o.dry ? '試しに実行' : o.stepMode ? 'ステップ実行' : '手動で実行'
   let p: Promise<WorkflowRun>
-  if (t.type === 'file') {
+  if (o.folder || o.files?.length) p = runFromFolder(w, label, { ...o, auto: false })
+  else if (t.type === 'file') {
     // ファイルの変化がきっかけのものは、フォルダの最近のファイルで試す
     const f = folderOf(t.folderId)
     if (!f) throw new Error('監視フォルダを選んでください')

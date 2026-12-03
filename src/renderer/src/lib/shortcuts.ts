@@ -1,7 +1,7 @@
 /** 右下の丸ボタンの機能と、そのショートカット (設定で変えられる) */
 import { isMac } from './platform'
 
-export type ActionId = 'git' | 'pdf' | 'project' | 'newFile' | 'organize' | 'ai'
+export type ActionId = 'git' | 'pdf' | 'project' | 'newFile' | 'organize' | 'ai' | 'flow'
 
 export const ACTIONS: { id: ActionId; label: string; hint: string }[] = [
   { id: 'ai', label: 'AI', hint: 'ローカル AI で検索・要約・整理' },
@@ -9,7 +9,8 @@ export const ACTIONS: { id: ActionId; label: string; hint: string }[] = [
   { id: 'pdf', label: 'PDF化', hint: '選択中 (なければ表示中) のファイルを PDF に' },
   { id: 'project', label: 'プロジェクト', hint: '環境構築済みのプロジェクトを作成' },
   { id: 'newFile', label: '新規作成', hint: 'Word / Excel / PowerPoint などを作成' },
-  { id: 'organize', label: '一括整理', hint: 'フォルダを作ってまとめて移動' }
+  { id: 'organize', label: '一括整理', hint: 'フォルダを作ってまとめて移動' },
+  { id: 'flow', label: 'ワークフロー', hint: '手動のワークフローを、開いているフォルダで実行' }
 ]
 
 /** 「Ctrl+G」のような表記 (Mac では Ctrl の代わりに ⌘ も使える) */
@@ -19,7 +20,8 @@ export const DEFAULT_SHORTCUTS: Record<ActionId, string> = {
   pdf: 'Ctrl+P',
   project: 'Ctrl+Shift+P',
   newFile: 'Ctrl+N',
-  organize: 'Ctrl+Shift+O'
+  organize: 'Ctrl+Shift+O',
+  flow: 'Ctrl+Shift+R'
 }
 
 export function parseShortcuts(text: string | null): Record<ActionId, string> {

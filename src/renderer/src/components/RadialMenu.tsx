@@ -10,7 +10,8 @@ import {
   FileOutput,
   FolderPlus,
   FilePlus2,
-  LayoutPanelLeft
+  LayoutPanelLeft,
+  Workflow
 } from 'lucide-react'
 import { ACTIONS, showCombo, type ActionId } from '../lib/shortcuts'
 import { useKeyMap } from '../lib/keymap'
@@ -21,13 +22,14 @@ const ICON: Record<ActionId, typeof Plus> = {
   pdf: FileOutput,
   project: FolderPlus,
   newFile: FilePlus2,
-  organize: LayoutPanelLeft
+  organize: LayoutPanelLeft,
+  flow: Workflow
 }
 
-/** 内側の輪に 3 つ、外側の輪に 3 つ (左 → 上へ) */
+/** 内側の輪に 3 つ、外側の輪に 4 つ (左 → 上へ) */
 const RINGS = [
   { r: 84, angles: [180, 225, 270] },
-  { r: 150, angles: [192, 225, 258] }
+  { r: 150, angles: [186, 214, 242, 270] }
 ]
 
 interface Props {

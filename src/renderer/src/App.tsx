@@ -13,6 +13,7 @@ import { CommandsPage } from './pages/CommandsPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
 import { RadialMenu } from './components/RadialMenu'
+import { WindowControlsGuard } from './components/WindowControlsGuard'
 import { applyColors, parseOverrides, type ColorOverrides } from './lib/colors'
 import { ToastProvider, useToast } from './lib/toast'
 import { ConfirmProvider } from './lib/confirm'
@@ -187,6 +188,7 @@ function Shell(): React.JSX.Element {
 
   return (
     <div className={`app platform-${window.api.platform}`}>
+      <WindowControlsGuard />
       <Sidebar
         page={page}
         onPage={setPage}

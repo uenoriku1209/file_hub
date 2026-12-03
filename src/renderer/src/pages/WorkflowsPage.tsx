@@ -220,8 +220,11 @@ export function WorkflowsPage(): React.JSX.Element {
         <span className="spacer" />
         {tab === 'flows' && (
           <>
-            <span className="muted small">{list.filter((w) => w.enabled).length} 件が動作中</span>
+            <span className="muted small wf-live-count">
+              {list.filter((w) => w.enabled).length} 件が動作中
+            </span>
             <button
+              title="共有されたワークフローを読み込む"
               className="btn small"
               onClick={async () => {
                 try {
@@ -238,13 +241,14 @@ export function WorkflowsPage(): React.JSX.Element {
                 }
               }}
             >
-              <Download size={13} /> 読み込む
+              <Download size={13} /> <span className="btn-label">読み込む</span>
             </button>
             <button
+              title="テンプレートから作る"
               className={`btn small ${showTemplates ? 'on' : ''}`}
               onClick={() => setShowTemplates((v) => !v)}
             >
-              <LayoutTemplate size={13} /> テンプレート
+              <LayoutTemplate size={13} /> <span className="btn-label">テンプレート</span>
             </button>
             <button className="btn small btn-primary" onClick={() => setEditing(blankWorkflow())}>
               <Plus size={13} /> 新規作成
