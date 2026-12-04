@@ -5,7 +5,11 @@
 import { useState } from 'react'
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronsRight,
+  ExternalLink,
+  File,
   FolderOpen,
   Play,
   RotateCcw,
@@ -19,6 +23,114 @@ import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
 
 const short = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
+const parentOf = (p: string): string => p.replace(/[\\/][^\\/]*$/, '')
+
+/* ---------------- 手順のあとのファイル ---------------- */
+
+/** ファイルの一覧。押すと onShow (なければエクスプローラーで表示) */
+export function RunFiles({
+  files,
+  count,
+  onShow
+}: {
+  files: string[]
+  count?: number
+  onShow?: (path: string) => void
+}): React.JSX.Element {
+  const toast = useToast()
+  const reveal = (p: string): void => {
+    window.api.revealInFolder(p).catch((e) => toast('error', errorMessage(e)))
+  }
+  if (!files.length) return <div className="muted small">対象のファイルはありません</div>
+  return (
+    <div className="wf-files">
+      {files.map((f) => (
+        <div key={f} className="wf-file">
+          <button
+            className="wf-file-main"
+            title={onShow ? 'File Hub で表示' : 'エクスプローラーで表示'}
+            onClick={() => (onShow ? onShow(f) : reveal(f))}
+          >
+            <File size={13} />
+            <span className="wf-file-name">{short(f)}</span>
+            <span className="wf-file-dir">{parentOf(f)}</span>
+          </button>
+          <button
+            className="btn-icon small ghost"
+            title="アプリで開く"
+            onClick={() => window.api.openPath(f).catch((e) => toast('error', errorMessage(e)))}
+          >
+            <ExternalLink size={12} />
+          </button>
+          {onShow && (
+            <button
+              className="btn-icon small ghost"
+              title="エクスプローラーで表示"
+              onClick={() => reveal(f)}
+            >
+              <FolderOpen size={12} />
+            </button>
+          )}
+        </div>
+      ))}
+      {count !== undefined && count > files.length && (
+        <div className="muted small">ほか {count - files.length} 件</div>
+      )}
+    </div>
+  )
+}
+
+/** 手順の結果のファイル (開け閉めできる) */
+function StepFiles({ files, count }: { files: string[]; count?: number }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="wf-step-files">
+      <button className="wf-files-toggle" onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        ファイル {count ?? files.length} 件
+      </button>
+      {open && <RunFiles files={files} count={count} />}
+    </div>
+  )
+}
+
+/** 丸ボタンから実行したあとに出す、結果のカード */
+export function RunResultCard({
+  run,
+  onShow,
+  onClose
+}: {
+  run: WorkflowRun
+  onShow: (path: string) => void
+  onClose: () => void
+}): React.JSX.Element {
+  const last = run.steps.at(-1)
+  const files = run.result ?? []
+  return (
+    <div className="wf-result-card" role="dialog" aria-label="ワークフローの結果">
+      <div className="wf-result-head">
+        <span className={`wf-status ${run.status}`}>{RUN_LABEL[run.status]}</span>
+        <b>{run.name}</b>
+        {run.dryRun && <span className="badge">試し</span>}
+        <span className="spacer" />
+        <button className="btn-icon small ghost" title="閉じる" onClick={onClose}>
+          <X size={14} />
+        </button>
+      </div>
+      {run.status === 'ok' ? (
+        <>
+          <div className="muted small">
+            残ったファイル {run.resultCount ?? files.length} 件
+            {run.dryRun ? '（試しに実行なので、移動・作成はしていません）' : ''}
+          </div>
+          <RunFiles files={files} count={run.resultCount} onShow={onShow} />
+        </>
+      ) : (
+        <pre className="wf-result-msg">{last?.message}</pre>
+      )}
+    </div>
+  )
+}
 
 /* ---------------- 実行する (入力が必要なら聞く) ---------------- */
 
@@ -245,6 +357,7 @@ export function RunList({
                       {s.label}
                     </b>
                     <pre>{s.message}</pre>
+                    {s.files && <StepFiles files={s.files} count={s.fileCount} />}
                     <span className="wf-run-tools">
                       {s.ms ? <span className="muted small">{s.ms} ms</span> : null}
                       {s.index !== undefined && r.snaps?.[s.index] && !live && !r.dryRun && (
@@ -268,10 +381,19 @@ export function RunList({
                     </span>
                   </div>
                 ))}
-                {r.files.length > 0 && (
-                  <div className="muted small wf-run-files">
-                    対象: {r.files.map(short).join(', ')}
+                {r.result ? (
+                  <div className="wf-run-result">
+                    <b className="small">
+                      最後に残ったファイル（{r.resultCount ?? r.result.length} 件）
+                    </b>
+                    <RunFiles files={r.result} count={r.resultCount} />
                   </div>
+                ) : (
+                  r.files.length > 0 && (
+                    <div className="muted small wf-run-files">
+                      対象: {r.files.map(short).join(', ')}
+                    </div>
+                  )
                 )}
               </div>
             )}

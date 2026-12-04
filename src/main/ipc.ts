@@ -128,6 +128,15 @@ export function registerIpc(): void {
     return r.canceled ? null : r.filePaths[0]
   })
 
+  handle('dialog:selectFile', async (e, title?: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!
+    const r = await dialog.showOpenDialog(win, {
+      title: title ?? 'ファイルを選ぶ',
+      properties: ['openFile']
+    })
+    return r.canceled ? null : r.filePaths[0]
+  })
+
   handle('dialog:pickImages', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)!
     const r = await dialog.showOpenDialog(win, {

@@ -46,7 +46,8 @@ import type { FsEntry } from '../../../shared/types'
 import { type Category, ARCHIVE_EXTS, categoryOf } from '../lib/fileTypes'
 import { formatDate, formatSize, basename, parentDir, sepOf, errorMessage } from '../lib/format'
 import { FolderTree } from './FolderTree'
-import { TerminalPanel, type TerminalHandle } from './TerminalPanel'
+import { TerminalPanel, type TerminalHandle, type TermMode } from './TerminalPanel'
+import { TermDock } from './TermDock'
 import { hidePane, restorePane, visiblePanes, type PaneId, type PaneLayout } from '../lib/layout'
 import { GitPanel } from './GitPanel'
 import { ContextMenu, type MenuEntry } from './ContextMenu'
@@ -193,6 +194,42 @@ export function FileBrowser(p: Props): React.JSX.Element {
   // Git 画面の「戻る」で戻る先 (プレビュー or ターミナル)
   const [backPanel, setBackPanel] = useState<'preview' | 'terminal' | 'extra'>('preview')
   const [termMounted, setTermMounted] = useState(false)
+  /** ターミナルの出し方 (タブ / プレビューの下 / 小窓) */
+  const [termMode, setTermModeRaw] = useState<TermMode>(() => {
+    try {
+      const v = localStorage.getItem('term.mode')
+      return v === 'split' || v === 'pip' ? v : 'tab'
+    } catch {
+      return 'tab'
+    }
+  })
+  /** 下・小窓のターミナルを出しているか (しまってもシェルは動き続ける) */
+  const [termDocked, setTermDocked] = useState(false)
+  const setTermMode = (m: TermMode): void => {
+    setTermModeRaw(m)
+    try {
+      localStorage.setItem('term.mode', m)
+    } catch {
+      /* 保存できなくても動く */
+    }
+    setTermMounted(true)
+    if (m === 'tab') {
+      setTermDocked(false)
+      setPanel('terminal')
+    } else {
+      setTermDocked(true)
+      setPanel((cur) => (cur === 'terminal' ? 'preview' : cur))
+    }
+  }
+  /** 今のターミナルの見え方 (ターミナルのタブを開いているときはタブ表示) */
+  const termView: TermMode = panel === 'terminal' ? 'tab' : termMode
+  const termShown = panel === 'terminal' || (termMode !== 'tab' && termDocked && panel !== 'git')
+  /** ターミナルを開く (今の出し方で) */
+  const openTerminal = (): void => {
+    setTermMounted(true)
+    if (termMode === 'tab') setPanel('terminal')
+    else setTermDocked(true)
+  }
   const [gitMounted, setGitMounted] = useState(false)
   const browserRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -307,12 +344,17 @@ export function FileBrowser(p: Props): React.JSX.Element {
     }
   }, [extraKey])
 
+  const termModeRef = useRef(termMode)
+  useLayoutEffect(() => {
+    termModeRef.current = termMode
+  })
   // コマンド画面から送られたらターミナルを開く
   const { terminalInject } = p
   useEffect(() => {
     if (!terminalInject) return
-    setPanel('terminal')
     setTermMounted(true)
+    if (termModeRef.current === 'tab') setPanel('terminal')
+    else setTermDocked(true)
   }, [terminalInject])
 
   // 丸ボタンから送られた機能
@@ -858,6 +900,14 @@ export function FileBrowser(p: Props): React.JSX.Element {
           toast('success', toggleFavorite(currentDir) ? '★ に追加しました' : '★ から外しました')
         )
       const focus = rows.find((r) => r.path === (sel[sel.length - 1] ?? ''))
+      // プレビューなどで文字を選んでいるときは、ファイルではなく文字のコピー (ブラウザに任せる)
+      const textSel = window.getSelection()
+      const selectingText =
+        !!textSel &&
+        !textSel.isCollapsed &&
+        textSel.toString().trim() !== '' &&
+        !listRef.current?.contains(textSel.anchorNode)
+      if (selectingText && (is('copy') || is('cut') || is('selectAll'))) return
       if (is('selectAll')) return run(() => setSel(rows.map((r) => r.path)))
       if (is('copy')) return run(() => clipCopy(selectedEntries, false))
       if (is('cut')) return run(() => clipCopy(selectedEntries, true))
@@ -1394,10 +1444,20 @@ export function FileBrowser(p: Props): React.JSX.Element {
                   <Eye size={14} /> プレビュー
                 </button>
                 <button
-                  className={panel === 'terminal' ? 'active' : ''}
+                  className={panel === 'terminal' ? 'active' : termShown ? 'docked' : ''}
+                  title={
+                    termMode === 'tab'
+                      ? 'ターミナル'
+                      : termDocked
+                        ? 'ターミナルをしまう（動き続けます）'
+                        : termMode === 'pip'
+                          ? 'ターミナルを小窓で出す'
+                          : 'ターミナルをプレビューの下に出す'
+                  }
                   onClick={() => {
-                    setPanel('terminal')
-                    setTermMounted(true)
+                    if (panel === 'terminal') return
+                    if (termMode !== 'tab' && termDocked) setTermDocked(false)
+                    else openTerminal()
                   }}
                 >
                   <SquareTerminal size={14} /> ターミナル
@@ -1430,14 +1490,17 @@ export function FileBrowser(p: Props): React.JSX.Element {
             )}
             {/* 一度開いたターミナルは、プレビューに戻っても動き続けるよう残しておく */}
             {termMounted && (
-              <div className={`panel-body ${panel === 'terminal' ? '' : 'hidden'}`}>
+              <TermDock mode={termView} shown={termShown}>
                 <TerminalPanel
                   cwd={currentDir}
-                  visible={panel === 'terminal'}
+                  visible={termShown}
                   inject={terminalInject}
                   handleRef={termHandle}
+                  mode={termView}
+                  onMode={setTermMode}
+                  onClose={() => setTermDocked(false)}
                 />
-              </div>
+              </TermDock>
             )}
             {gitMounted && (
               <div className={`panel-body ${panel === 'git' ? '' : 'hidden'}`}>

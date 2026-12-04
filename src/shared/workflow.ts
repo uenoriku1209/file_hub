@@ -200,6 +200,36 @@ export type Step =
       withImages: boolean
     }
   | { id: string; type: 'list'; dir: string; name: string; format: 'csv' | 'txt' }
+  | {
+      id: string
+      type: 'aiFilter'
+      /** 探す内容 (言葉) */
+      query: string
+      /** 見本のファイル (指定したら言葉より優先) */
+      sample: string
+      /** similar: 近いものだけ / top: 近い順に先頭の数件 */
+      keep: 'similar' | 'top'
+      strength: 'strict' | 'normal' | 'loose'
+      limit: number
+    }
+  | {
+      id: string
+      type: 'aiSort'
+      /** 仕分け先 (空なら対象のフォルダ) */
+      dest: string
+      /** 分ける先の名前 (読点・改行区切り)。空なら仕分け先にあるフォルダ */
+      labels: string
+      /** どれにも近くないファイルの行き先 (空ならそのまま) */
+      other: string
+    }
+  | {
+      id: string
+      type: 'aiSummary'
+      dir: string
+      name: string
+      /** 1 件ずつ要約する (オフならまとめて 1 つ) */
+      each: boolean
+    }
   | { id: string; type: 'gitCommit'; repo: string; message: string; scope: 'files' | 'all' }
   | { id: string; type: 'gitPush'; repo: string }
   | { id: string; type: 'gitPull'; repo: string }
@@ -250,6 +280,8 @@ export const DEST_FIELD: Partial<Record<StepType, { key: string; label: string; 
     mkdir: { key: 'parent', label: 'フォルダを作る場所', empty: '対象のフォルダ' },
     newDoc: { key: 'dir', label: 'ファイルを作る場所', empty: '対象のフォルダ' },
     list: { key: 'dir', label: '一覧を置く場所', empty: '対象のフォルダ' },
+    aiSort: { key: 'dest', label: '仕分け先', empty: '対象のフォルダ' },
+    aiSummary: { key: 'dir', label: '要約を置く場所', empty: '対象のフォルダ' },
     recipe: { key: 'parentDir', label: 'プロジェクトを作る場所', empty: '(未指定)' }
   }
 
@@ -364,6 +396,9 @@ export interface RunStepLog {
   index?: number
   /** 並列の中ならレーンの番号 (1 から) */
   lane?: number
+  /** この手順のあとの対象のファイル (絞り込み・移動などで変わったときだけ。先頭の 100 件) */
+  files?: string[]
+  fileCount?: number
 }
 
 /** 承認・ステップ実行で止まっているところ */
@@ -401,6 +436,9 @@ export interface WorkflowRun {
   files: string[]
   /** 止まって待っているところ */
   gates?: RunGate[]
+  /** 最後に残った対象のファイル (先頭の 100 件) */
+  result?: string[]
+  resultCount?: number
   /** 一番上の手順の番号 → その手順に渡したもの */
   snaps?: Record<number, RunSnapshot>
 }
@@ -438,7 +476,7 @@ export const TRIGGER_INFO: Record<TriggerType, { label: string; desc: string }> 
   appStart: { label: 'アプリ起動時', desc: 'File Hub を開いたとき' }
 }
 
-type Group = 'flow' | 'file' | 'folder' | 'convert' | 'create' | 'git' | 'dev' | 'other'
+type Group = 'flow' | 'ai' | 'file' | 'folder' | 'convert' | 'create' | 'git' | 'dev' | 'other'
 
 export const STEP_INFO: Record<
   StepType,
@@ -530,6 +568,24 @@ export const STEP_INFO: Record<
     desc: '対象のファイルの名前・サイズ・更新日時を CSV / テキストにする',
     perm: 'ファイルの書き込み'
   },
+  aiFilter: {
+    label: '意味で絞り込む',
+    group: 'ai',
+    desc: '言葉や見本のファイルに内容が近いものだけ残す（索引は不要）',
+    perm: 'AI (このパソコン内)'
+  },
+  aiSort: {
+    label: '意味で仕分ける',
+    group: 'ai',
+    desc: '内容がいちばん近いフォルダへ分けて移す',
+    perm: 'ファイルの移動・AI (このパソコン内)'
+  },
+  aiSummary: {
+    label: '要約を書き出す',
+    group: 'ai',
+    desc: '対象のファイルを要約して、メモ (.md) に書き出す',
+    perm: 'ファイルの書き込み・AI (このパソコン内)'
+  },
   gitCommit: { label: 'git commit', group: 'git', desc: '変更を記録する', perm: 'git' },
   gitPush: {
     label: 'git push',
@@ -560,6 +616,7 @@ export const STEP_INFO: Record<
 
 export const STEP_GROUPS: { id: Group; label: string }[] = [
   { id: 'flow', label: '流れ・条件' },
+  { id: 'ai', label: 'AI（このパソコン内）' },
   { id: 'file', label: 'ファイル' },
   { id: 'folder', label: 'フォルダ・整理' },
   { id: 'convert', label: '変換・圧縮' },
@@ -770,6 +827,24 @@ export const DOC_KIND: Record<Extract<Step, { type: 'newDoc' }>['kind'], string>
   text: 'テキスト'
 }
 
+export const AI_STRENGTH: Record<Extract<Step, { type: 'aiFilter' }>['strength'], string> = {
+  strict: '厳しめ',
+  normal: 'ふつう',
+  loose: 'ゆるめ'
+}
+
+/** 「見積書、請求書\n議事録」→ ['見積書', '請求書', '議事録'] */
+export function splitLabels(t: string): string[] {
+  return [
+    ...new Set(
+      t
+        .split(/[、,，\n]/)
+        .map((x) => x.trim().replace(/[\\/:*?"<>|]/g, '_'))
+        .filter(Boolean)
+    )
+  ]
+}
+
 /** 手順の一行説明 */
 export function stepSummary(s: Step, recipes: Recipe[] = []): string {
   switch (s.type) {
@@ -798,6 +873,22 @@ export function stepSummary(s: Step, recipes: Recipe[] = []): string {
       return `${DOC_KIND[s.kind]}: ${s.name || '(名前未指定)'}`
     case 'list':
       return `${s.name || 'ファイル一覧'}.${s.format}`
+    case 'aiFilter': {
+      const what = s.sample
+        ? `「${s.sample.split(/[\\/]/).pop()}」に似ている`
+        : `「${s.query || '…'}」に近い`
+      return s.keep === 'top'
+        ? `${what}順に ${s.limit} 件`
+        : `${what}もの（${AI_STRENGTH[s.strength]}）`
+    }
+    case 'aiSort':
+      return (
+        (s.labels.trim()
+          ? splitLabels(s.labels).join('・')
+          : `${s.dest || '対象のフォルダ'} にあるフォルダ`) + 'へ'
+      )
+    case 'aiSummary':
+      return `${s.name || '要約'}.md` + (s.each ? '・1 件ずつ' : '・まとめて')
     case 'move':
     case 'copy':
       return (s.dest || '(フォルダ未指定)') + (s.subfolder ? `\\${s.subfolder}` : '')

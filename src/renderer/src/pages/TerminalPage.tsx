@@ -6,6 +6,7 @@ import { Plus, X, SquareTerminal, FolderOpen } from 'lucide-react'
 import type { ShellInfo } from '../../../shared/types'
 import { basename, errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { readPasteText } from '../lib/termPaste'
 
 const THEMES: Record<'light' | 'dark', ITheme> = {
   light: {
@@ -150,9 +151,7 @@ function TerminalView({
         return false
       }
       if (ev.key === 'v') {
-        navigator.clipboard
-          .readText()
-          .then((t) => idRef.current !== null && window.api.terminal.write(idRef.current, t))
+        readPasteText().then((t) => t && term.paste(t))
         ev.preventDefault()
         return false
       }

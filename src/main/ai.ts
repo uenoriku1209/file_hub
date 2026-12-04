@@ -879,3 +879,191 @@ async function organizeByEmbedding(
     jobs.delete(job)
   }
 }
+
+/* ---------------- ワークフロー用 (索引がなくても動く) ---------------- */
+
+interface QuickCache {
+  model: string
+  files: Record<string, { mtime: number; size: number; vec: string }>
+}
+const QUICK_MAX = 5000
+let quick: QuickCache | null = null
+const quickPath = (): string => join(indexDir(), 'quick.json')
+
+async function loadQuick(model: string): Promise<QuickCache> {
+  if (quick && quick.model === model) return quick
+  quick = { model, files: {} }
+  try {
+    const v = JSON.parse(await fs.readFile(quickPath(), 'utf8')) as QuickCache
+    if (v.model === model && v.files) quick = v
+  } catch {
+    /* まだない */
+  }
+  return quick
+}
+
+async function saveQuick(q: QuickCache): Promise<void> {
+  const keys = Object.keys(q.files)
+  // 古いものから捨てる (追加した順に並んでいる)
+  for (const k of keys.slice(0, Math.max(0, keys.length - QUICK_MAX))) delete q.files[k]
+  await fs.mkdir(indexDir(), { recursive: true })
+  await fs.writeFile(quickPath(), JSON.stringify(q), 'utf8')
+}
+
+/** 作ってある索引の root 一覧 (今のモデルのもの) */
+let rootsMemo: { model: string; at: number; roots: string[] } | null = null
+async function indexRoots(model: string): Promise<string[]> {
+  if (rootsMemo && rootsMemo.model === model && Date.now() - rootsMemo.at < 60_000)
+    return rootsMemo.roots
+  const roots: string[] = []
+  let names: string[] = []
+  try {
+    names = (await fs.readdir(indexDir())).filter((n) => n.endsWith('.json') && n !== 'quick.json')
+  } catch {
+    /* まだない */
+  }
+  for (const n of names) {
+    try {
+      const head = (await fs.readFile(join(indexDir(), n), 'utf8')).slice(0, 2000)
+      const root = /"root":"((?:[^"\\]|\\.)*)"/.exec(head)?.[1]
+      const m = /"model":"((?:[^"\\]|\\.)*)"/.exec(head)?.[1]
+      if (root && m && JSON.parse(`"${m}"`) === model) roots.push(JSON.parse(`"${root}"`))
+    } catch {
+      /* 壊れた索引は飛ばす */
+    }
+  }
+  rootsMemo = { model, at: Date.now(), roots }
+  return roots
+}
+
+export interface QuickVecResult {
+  vecs: Float32Array[]
+  /** 索引・前回の結果を使えた件数 */
+  reused: number
+}
+
+/**
+ * ファイルのベクトルを用意する。索引があればそれを使い、なければ
+ * 名前と冒頭の文章だけをその場で Embedding にする (前回の結果は quick.json に残す)
+ */
+export async function fileVectors(
+  paths: string[],
+  opts: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {}
+): Promise<QuickVecResult> {
+  const s = await settings()
+  const q = await loadQuick(s.embedModel)
+  const roots = (await indexRoots(s.embedModel)).map((r) => [r, trimDir(r).toLowerCase() + sep])
+  const vecs: (Float32Array | null)[] = paths.map(() => null)
+  const todo: { i: number; mtime: number; size: number }[] = []
+  let reused = 0
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i]
+    const st = await fs.stat(p).catch(() => null)
+    if (!st) throw new Error(`${basename(p)} が見つかりません`)
+    const mtime = st.mtimeMs
+    const size = st.size
+    // 1) 索引
+    const lower = p.toLowerCase()
+    const root = roots
+      .filter(([, r]) => lower.startsWith(r))
+      .sort((a, b) => b[1].length - a[1].length)[0]
+    if (root) {
+      const hit = (await loadIndex(root[0], s.embedModel)).files[p]
+      if (hit && hit.mtime === mtime && hit.size === size && hit.chunks.length) {
+        const first = fromB64(hit.chunks[0].vec)
+        const sum = new Float32Array(first.length)
+        for (const c of hit.chunks) {
+          const v = fromB64(c.vec)
+          if (v.length === sum.length) for (let k = 0; k < v.length; k++) sum[k] += v[k]
+        }
+        vecs[i] = normalize(Array.from(sum))
+        reused++
+        continue
+      }
+    }
+    // 2) 前回その場で作ったもの
+    const c = q.files[p]
+    if (c && c.mtime === mtime && c.size === size) {
+      vecs[i] = fromB64(c.vec)
+      reused++
+      continue
+    }
+    todo.push({ i, mtime, size })
+  }
+  // 3) その場で作る (名前 + 冒頭 1200 文字)
+  for (let n = 0; n < todo.length; n += 16) {
+    if (opts.signal?.aborted) throw new Error('中止しました')
+    const batch = todo.slice(n, n + 16)
+    opts.onProgress?.(n, todo.length)
+    const texts: string[] = []
+    for (const t of batch) {
+      const p = paths[t.i]
+      let body = ''
+      if (isIndexable(p) && t.size < 30 * 1024 * 1024)
+        body = (await extractText(p, 1200).catch(() => '')).replace(/\s+/g, ' ').trim()
+      texts.push(`ファイル名: ${basename(p)}\n${body}`)
+    }
+    const out = await embed(s, texts, 'doc', opts.signal)
+    batch.forEach((t, j) => {
+      const v = normalize(out[j])
+      vecs[t.i] = v
+      const p = paths[t.i]
+      delete q.files[p] // 追加した順を新しくする
+      q.files[p] = { mtime: t.mtime, size: t.size, vec: toB64(v) }
+    })
+  }
+  if (todo.length) await saveQuick(q).catch(() => {})
+  return { vecs: vecs as Float32Array[], reused }
+}
+
+/** 言葉・説明文のベクトル (query: 探す言葉として / doc: 文書として) */
+export async function textVectors(
+  texts: string[],
+  kind: 'query' | 'doc',
+  signal?: AbortSignal
+): Promise<Float32Array[]> {
+  if (!texts.length) return []
+  const s = await settings()
+  const out: Float32Array[] = []
+  for (let i = 0; i < texts.length; i += 16)
+    out.push(...(await embed(s, texts.slice(i, i + 16), kind, signal)).map(normalize))
+  return out
+}
+
+export const similarity = dotOf
+
+/** ワークフロー用の要約 (まとめて 1 つ / 1 件ずつ) */
+export async function summarizeForFlow(
+  paths: string[],
+  each: boolean,
+  signal?: AbortSignal
+): Promise<string> {
+  const s = await settings()
+  const system =
+    'あなたは資料の要約を手伝うアシスタントです。日本語で、まず 1〜2 文の概要、続けて重要な点を箇条書き (最大 8 個) で答えてください。資料にないことは書かないでください。'
+  const one = async (list: string[]): Promise<string> => {
+    const per = Math.floor(14000 / Math.max(1, list.length))
+    const docs: string[] = []
+    for (const p of list) {
+      const t = (await extractText(p, per).catch(() => '')).trim()
+      docs.push(`### ${basename(p)}\n${t || '(文章を取り出せませんでした)'}`)
+    }
+    return (
+      await chat(
+        s,
+        [
+          { role: 'system', content: system },
+          { role: 'user', content: `次の資料を要約してください。\n\n${docs.join('\n\n')}` }
+        ],
+        { signal }
+      )
+    ).trim()
+  }
+  if (!each) return one(paths)
+  const parts: string[] = []
+  for (const p of paths) {
+    if (signal?.aborted) throw new Error('中止しました')
+    parts.push(`## ${basename(p)}\n\n${await one([p])}`)
+  }
+  return parts.join('\n\n')
+}

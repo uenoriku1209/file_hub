@@ -99,6 +99,20 @@ export function newStep(type: StepType): Step {
       return { id, type, kind: 'ppt', dir: '', name: '{{date}}_資料', withImages: false }
     case 'list':
       return { id, type, dir: '', name: 'ファイル一覧_{{date}}', format: 'csv' }
+    case 'aiFilter':
+      return {
+        id,
+        type,
+        query: '',
+        sample: '',
+        keep: 'similar',
+        strength: 'normal',
+        limit: 5
+      }
+    case 'aiSort':
+      return { id, type, dest: '', labels: '', other: 'その他' }
+    case 'aiSummary':
+      return { id, type, dir: '', name: '要約_{{date}}', each: false }
     case 'move':
     case 'copy':
       return { id, type, dest: '', subfolder: '' }
@@ -321,6 +335,8 @@ export function problemsOf(w: Workflow, state: WorkflowState | null): Map<string
     if ((s.type === 'filter' || s.type === 'if') && !s.cond.rules.length)
       p.set(s.id, '条件を追加してください')
     if (s.type === 'mkdir' && !s.name.trim()) p.set(s.id, 'フォルダの名前を入力してください')
+    if (s.type === 'aiFilter' && !s.query.trim() && !s.sample.trim())
+      p.set(s.id, '探す内容か見本のファイルを指定してください')
     if (s.type === 'recipe' && !state?.recipes.some((r) => r.id === s.recipeId))
       p.set(s.id, 'レシピを選んでください')
     if (s.type === 'recipe' && (!s.parentDir.trim() || !s.name.trim()))
@@ -348,8 +364,8 @@ export function permsOf(w: Workflow): string[] {
   return [
     ...new Set(
       allSteps(w.steps)
-        .map((s) => STEP_INFO[s.type].perm)
-        .filter(Boolean) as string[]
+        .flatMap((s) => STEP_INFO[s.type].perm?.split('・') ?? [])
+        .filter(Boolean)
     )
   ]
 }

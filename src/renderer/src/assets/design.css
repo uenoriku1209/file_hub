@@ -3802,3 +3802,234 @@ code {
     width: 110px;
   }
 }
+
+/* ---------------- ターミナルの出し方 (プレビューの下・小窓) ---------------- */
+
+.preview-card {
+  position: relative;
+}
+.panel-tabs button.docked {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text);
+}
+.term-modes {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+.term-dock-split {
+  flex: none;
+  min-height: 120px;
+  max-height: calc(100% - 150px);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  border-top: 1px solid var(--line);
+}
+.term-dock-handle {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  height: 10px;
+  cursor: row-resize;
+  z-index: 3;
+}
+.term-dock-handle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  width: 36px;
+  height: 4px;
+  margin-left: -18px;
+  border-radius: 4px;
+  background: var(--scroll);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.term-dock-handle:hover::after,
+.term-dock-split.dragging .term-dock-handle::after {
+  opacity: 1;
+}
+.term-dock-split .term-toolbar,
+.term-dock-pip .term-toolbar {
+  padding: 6px 10px;
+}
+.term-dock-pip {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.18),
+    0 2px 6px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+.term-dock-pip .term-toolbar {
+  padding-top: 14px;
+}
+.term-dock-pip .term-toolbar .chip-toggle {
+  padding-inline: 6px;
+}
+.term-pip-grip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 12px;
+  display: flex;
+  justify-content: center;
+  color: var(--muted);
+  cursor: grab;
+  z-index: 2;
+}
+.term-pip-grip svg {
+  margin-top: -1px;
+}
+.term-dock-pip.dragging,
+.term-dock-pip.dragging * {
+  cursor: grabbing;
+  user-select: none;
+}
+.term-pip-size {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  z-index: 3;
+}
+.term-dock-pip .term-host {
+  inset: 6px 4px 4px 10px;
+}
+.term-dock-split .term-host {
+  inset: 6px 6px 4px 14px;
+}
+
+/* ---------------- ワークフローの結果のファイル ---------------- */
+
+.wf-files {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 4px;
+}
+.wf-file {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+}
+.wf-file:hover {
+  background: var(--accent-soft);
+}
+.wf-file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-file-main svg {
+  flex: none;
+  color: var(--muted);
+}
+.wf-file-name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.wf-file-dir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.wf-step-files {
+  grid-column: 1 / -1;
+  margin: 2px 0 4px 22px;
+}
+.wf-files-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wf-run-result {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.wf-result-card {
+  position: fixed;
+  right: 24px;
+  bottom: 92px;
+  z-index: 60;
+  width: min(440px, calc(100vw - 48px));
+  max-height: min(420px, calc(100vh - 140px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.16),
+    0 2px 6px rgba(0, 0, 0, 0.06);
+}
+.wf-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wf-result-head b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-result-card .wf-files {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+}
+.wf-result-msg {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-2);
+}

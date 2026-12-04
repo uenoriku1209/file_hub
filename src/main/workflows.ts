@@ -20,7 +20,14 @@ import {
   ARCHIVE_EXTS
 } from './fileManage'
 import { createFile } from './creators'
-import { extractText, isIndexable } from './ai'
+import {
+  extractText,
+  fileVectors,
+  isIndexable,
+  similarity,
+  summarizeForFlow,
+  textVectors
+} from './ai'
 import { convertToPdf } from './pdfConvert'
 import { gitAddRemote, gitCommit, gitPull, gitPush, gitStatus } from './git'
 import { createProject, packageAction } from './devenv'
@@ -34,6 +41,7 @@ import {
   FILE_KINDS,
   isGroup,
   kindOfExt,
+  splitLabels,
   STEP_INFO,
   WEEKDAYS,
   withDests,
@@ -68,6 +76,8 @@ interface Saved {
 const dataFile = (): string => join(app.getPath('userData'), 'workflows.json')
 const runsFile = (): string => join(app.getPath('userData'), 'workflow-runs.json')
 const MAX_RUNS = 300
+/** 記録に残すファイルの数 (手順ごと・結果) */
+const FILES_IN_LOG = 100
 
 let data: Saved = { folders: [], workflows: [], recipes: [] }
 let runs: WorkflowRun[] = []
@@ -1481,6 +1491,157 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
       ctx.touched.add(out)
       return { message: `${rows.length} 件の一覧を ${basename(out)} に書き出しました` }
     }
+    case 'aiFilter': {
+      need(ctx.files)
+      const sample = s.sample.trim() ? resolveDir(s.sample, ctx) : ''
+      if (!sample && !s.query.trim()) throw new Error('探す内容か見本のファイルを指定してください')
+      if (sample && !existsSync(sample))
+        throw new Error(`見本のファイルが見つかりません: ${sample}`)
+      const files = ctx.files.filter((f) => !sample || norm(f) !== norm(sample))
+      if (!files.length) throw new SkipError('見本のほかに対象のファイルがありません')
+      const tick = (): void => {
+        if (ctx.ctl.cancelled) throw new Error('中止しました')
+      }
+      const target = sample
+        ? (await fileVectors([sample])).vecs[0]
+        : (await textVectors([s.query.trim()], 'query'))[0]
+      const { vecs, reused } = await fileVectors(files, { onProgress: tick })
+      const words = sample ? [] : s.query.toLowerCase().split(/\s+/).filter(Boolean)
+      const scored = files
+        .map((f, i) => {
+          const name = basename(f).toLowerCase()
+          const bonus = words.some((w) => name.includes(w)) ? 0.08 : 0
+          return { f, score: similarity(vecs[i], target) + bonus }
+        })
+        .sort((a, b) => b.score - a.score)
+      const top = scored[0].score
+      const mean = scored.reduce((n, x) => n + x.score, 0) / scored.length
+      const sd = Math.sqrt(scored.reduce((n, x) => n + (x.score - mean) ** 2, 0) / scored.length)
+      const cut =
+        s.strength === 'strict'
+          ? top - 0.04
+          : s.strength === 'normal'
+            ? Math.min(top - 0.02, Math.max(top - 0.1, mean + 0.5 * sd))
+            : Math.min(top - 0.02, mean)
+      const kept =
+        s.keep === 'top'
+          ? scored.slice(0, Math.max(1, s.limit))
+          : scored.filter((x) => x.score >= cut)
+      ctx.files = kept.map((x) => x.f)
+      const pct = (v: number): string => `${Math.round(Math.max(0, v) * 100)}%`
+      const lines = kept.slice(0, 6).map((x) => `${basename(x.f)}（近さ ${pct(x.score)}）`)
+      return {
+        message:
+          `${files.length} 件中 ${kept.length} 件を残しました` +
+          (reused ? `（${reused} 件は索引・前回の結果を使用）` : '') +
+          `\n${lines.join('\n')}`
+      }
+    }
+    case 'aiSort': {
+      need(ctx.files)
+      const root = resolveDir(s.dest, ctx) || baseDir(ctx)
+      if (!root) throw new Error('仕分け先のフォルダを指定してください')
+      const other = s.other.trim().replace(/[\\/:*?"<>|]/g, '_')
+      let labels = splitLabels(s.labels)
+      if (!labels.length) {
+        const list = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
+        labels = list
+          .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !ignored(d.name))
+          .map((d) => d.name)
+          .filter((n) => n !== other)
+      }
+      if (!labels.length)
+        throw new Error('仕分け先にフォルダがありません。「分ける先」に名前を書いてください')
+      // 分ける先の説明: 名前 + (あれば) 中のファイル名
+      const descs = await Promise.all(
+        labels.map(async (l) => {
+          const names = (await fs.readdir(join(root, l)).catch(() => [] as string[]))
+            .filter((n) => !n.startsWith('.') && !ignored(n))
+            .slice(0, 30)
+          return names.length ? `${l}（例: ${names.join('、')}）` : l
+        })
+      )
+      const lv = await textVectors(descs, 'query')
+      const { vecs, reused } = await fileVectors(ctx.files, {
+        onProgress: () => {
+          if (ctx.ctl.cancelled) throw new Error('中止しました')
+        }
+      })
+      const best = ctx.files.map((f, i) => {
+        let k = 0
+        let sc = -2
+        lv.forEach((v, j) => {
+          const d = similarity(vecs[i], v)
+          if (d > sc) [sc, k] = [d, j]
+        })
+        return { f, label: labels[k], score: sc }
+      })
+      const topAll = Math.max(...best.map((b) => b.score))
+      const groups = new Map<string, string[]>()
+      for (const b of best) {
+        const sub = other && b.score < topAll - 0.15 ? other : b.label
+        if (norm(dirname(b.f)) === norm(join(root, sub))) continue // もう入っている
+        groups.set(sub, [...(groups.get(sub) ?? []), b.f])
+      }
+      if (!groups.size) throw new SkipError('仕分けるファイルがありません（すべて仕分け済み）')
+      const lines = [...groups].map(
+        ([sub, l]) =>
+          `${sub}: ${l
+            .slice(0, 3)
+            .map((f) => basename(f))
+            .join('、')}${l.length > 3 ? ` ほか ${l.length - 3} 件` : ''}`
+      )
+      const note = reused ? `（${reused} 件は索引・前回の結果を使用）` : ''
+      if (dry) {
+        ctx.files = [...groups].flatMap(([sub, l]) => l.map((f) => join(root, sub, basename(f))))
+        return { message: `${groups.size} 個のフォルダに仕分けます${note}\n${lines.join('\n')}` }
+      }
+      const out: string[] = []
+      for (const [sub, l] of groups) {
+        const dest = join(root, sub)
+        await fs.mkdir(dest, { recursive: true })
+        markSelf(l)
+        const moved = await movePaths(l, dest)
+        markSelf(moved)
+        l.forEach((p) => ctx.touched.add(p))
+        moved.forEach((p) => ctx.touched.add(p))
+        out.push(...moved)
+      }
+      ctx.files = out
+      return { message: `${groups.size} 個のフォルダに仕分けました${note}\n${lines.join('\n')}` }
+    }
+    case 'aiSummary': {
+      need(ctx.files)
+      const docs = ctx.files.filter((f) => isIndexable(f))
+      if (!docs.length) throw new SkipError('要約できる文書がありません（文書・テキストのみ）')
+      const list = docs.slice(0, 30)
+      const dir = resolveDir(s.dir, ctx) || baseDir(ctx) || homedir()
+      const name = fillTemplate(s.name.trim() || '要約_{{date}}', vars(ctx)).replace(
+        /[\\/:*?"<>|]/g,
+        '_'
+      )
+      const more = docs.length > list.length ? `（多いので先頭 ${list.length} 件だけ）` : ''
+      if (dry)
+        return {
+          message: `${list.length} 件を${s.each ? '1 件ずつ' : 'まとめて'}要約し、${dir} に ${name}.md として書き出します${more}`
+        }
+      const ac = new AbortController()
+      const timer = setInterval(() => ctx.ctl.cancelled && ac.abort(), 500)
+      const body = await summarizeForFlow(list, s.each, ac.signal).finally(() =>
+        clearInterval(timer)
+      )
+      const d = new Date()
+      const text =
+        `# ${name}\n\n` +
+        `- 作成: ${dateVars(d).date} ${pad(d.getHours())}:${pad(d.getMinutes())}（${ctx.wf.name}）\n` +
+        `- 対象: ${list.map((f) => basename(f)).join('、')}\n\n${body}\n`
+      await fs.mkdir(dir, { recursive: true })
+      const out = await uniquePath(dir, `${name}.md`)
+      markSelf([out])
+      await fs.writeFile(out, text, 'utf8')
+      ctx.touched.add(out)
+      return { message: `${list.length} 件を要約して ${basename(out)} に書き出しました${more}` }
+    }
     case 'gitCommit': {
       const root = repoOf(s, ctx)
       return withLock(`git:${norm(root)}`, async () => {
@@ -1634,14 +1795,23 @@ async function runSteps(steps: Step[], ctx: RunCtx, top: boolean, start = 0): Pr
       }
     }
     const t0 = Date.now()
+    const before = ctx.files.join('|')
     try {
       const r = await execStep(s, ctx)
+      // 対象のファイルが変わった手順 (絞り込み・移動など) は、渡した先を残す (画面で見られるように)
+      const changed =
+        s.type === 'filter' || s.type === 'aiFilter' || s.type === 'pick'
+          ? true
+          : ctx.files.join('|') !== before
       const log: RunStepLog = {
         ...base,
         label,
         status: r.stop || r.halt ? 'skipped' : 'ok',
         message: r.message,
-        ms: Date.now() - t0
+        ms: Date.now() - t0,
+        ...(changed && !r.stop && !r.halt
+          ? { files: ctx.files.slice(0, FILES_IN_LOG), fileCount: ctx.files.length }
+          : {})
       }
       run.steps.push(log)
       pushRuns()
@@ -1744,6 +1914,10 @@ async function runWorkflow(w: Workflow, input: StartInput): Promise<WorkflowRun>
   } finally {
     activeRuns.delete(run.id)
     running.delete(w.id)
+  }
+  if (outcome === 'ok') {
+    run.result = ctx.files.slice(0, FILES_IN_LOG)
+    run.resultCount = ctx.files.length
   }
   run.status = { ok: 'ok', skipped: 'skipped', stop: 'stopped', error: 'error' }[outcome] as
     'ok' | 'skipped' | 'stopped' | 'error'

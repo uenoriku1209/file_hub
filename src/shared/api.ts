@@ -46,6 +46,8 @@ export interface Api {
   platform: string
   selectFolder(title?: string): Promise<string | null>
   pickImages(): Promise<string[]>
+  /** ファイルを 1 つ選ぶ */
+  selectFile(title?: string): Promise<string | null>
   listDir(dir: string): Promise<FsEntry[]>
   /** 一括整理の計画を実行する */
   organize(plan: OrganizePlan): Promise<OrganizeResult>

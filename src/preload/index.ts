@@ -62,6 +62,7 @@ const api: Api = {
 
   selectFolder: (title?: string) => call<string | null>('dialog:selectFolder', title),
   pickImages: () => call<string[]>('dialog:pickImages'),
+  selectFile: (title?: string) => call<string | null>('dialog:selectFile', title),
 
   listDir: (dir: string) => call<FsEntry[]>('fs:list', dir),
   organize: (plan: OrganizePlan) => call<OrganizeResult>('fs:organize', plan),

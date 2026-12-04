@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import type { FsEntry } from '../../../shared/types'
 import {
+  type WorkflowRun,
   allSteps,
   DEST_FIELD,
   STEP_INFO,
@@ -43,7 +44,8 @@ interface Props {
   selection: FsEntry[]
   onClose: () => void
   /** 実行が終わったら、ファイル一覧を読み直す */
-  onFinished?: () => void
+  /** 終わったとき (結果を見せる・一覧を読み直す) */
+  onFinished?: (run: WorkflowRun) => void
 }
 
 export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.JSX.Element {
@@ -142,7 +144,7 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
           const now = list.find((x) => x.id === r.id)
           if (now && now.status !== 'running' && now.status !== 'waiting') {
             off()
-            onFinished()
+            onFinished(now)
           }
         })
         window.setTimeout(off, 10 * 60_000)

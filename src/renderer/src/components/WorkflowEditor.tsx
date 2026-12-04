@@ -35,6 +35,7 @@ import {
   FILE_KINDS,
   PICK_BY,
   SORT_BY,
+  AI_STRENGTH,
   isAutoTrigger,
   recipeSteps,
   STEP_GROUPS,
@@ -241,6 +242,16 @@ function FolderInputBox({
         選ぶ…
       </button>
     </div>
+  )
+}
+
+/** AI の部品の共通の注意 */
+function AiNote(): React.JSX.Element {
+  return (
+    <p className="muted small wf-ai-note">
+      設定した
+      AI（このパソコン内）で処理します。索引は不要で、対象のファイルの冒頭だけをその場で読みます。索引があればそれを使うので速くなります。
+    </p>
   )
 }
 
@@ -1018,6 +1029,134 @@ function StepProps({
           <p className="muted small">
             名前・フォルダ・サイズ・更新日時を書き出します。対象のファイルはそのまま次へ進みます。
           </p>
+        </>
+      )
+    case 'aiFilter':
+      return (
+        <>
+          <Field label="探す内容" hint="例: 見積書 / 来期の予算について / 会議のメモ">
+            <input
+              className="input small"
+              value={s.query}
+              placeholder="どんな内容のファイルを残すか"
+              onChange={(e) => onChange({ ...s, query: e.target.value })}
+            />
+          </Field>
+          <Field
+            label="見本のファイル（任意）"
+            hint="指定すると、このファイルに似ているものを残します"
+          >
+            <div className="wf-path">
+              <input
+                className="input small"
+                value={s.sample}
+                onChange={(e) => onChange({ ...s, sample: e.target.value })}
+              />
+              <button
+                className="btn small"
+                onClick={async () => {
+                  const f = await window.api.selectFile('見本のファイルを選ぶ')
+                  if (f) onChange({ ...s, sample: f })
+                }}
+              >
+                選ぶ…
+              </button>
+            </div>
+          </Field>
+          <Field label="残し方">
+            <Seg
+              value={s.keep}
+              options={[
+                ['similar', '近いものだけ'],
+                ['top', '近い順に件数で']
+              ]}
+              onChange={(keep) => onChange({ ...s, keep })}
+            />
+          </Field>
+          {s.keep === 'similar' ? (
+            <Field label="厳しさ">
+              <Seg
+                value={s.strength}
+                options={Object.entries(AI_STRENGTH) as [typeof s.strength, string][]}
+                onChange={(strength) => onChange({ ...s, strength })}
+              />
+            </Field>
+          ) : (
+            <Field label="残す件数">
+              <input
+                className="input small num"
+                type="number"
+                min={1}
+                value={s.limit}
+                onChange={(e) =>
+                  onChange({ ...s, limit: Math.max(1, Number(e.target.value) || 1) })
+                }
+              />
+            </Field>
+          )}
+          <AiNote />
+        </>
+      )
+    case 'aiSort':
+      return (
+        <>
+          <Field
+            label="分ける先（任意）"
+            hint="読点か改行で区切る。空欄なら仕分け先に今あるフォルダへ分けます"
+          >
+            <textarea
+              className="input small"
+              rows={2}
+              value={s.labels}
+              placeholder="見積書、請求書、議事録"
+              onChange={(e) => onChange({ ...s, labels: e.target.value })}
+            />
+          </Field>
+          <Field label="仕分け先（任意）" hint="空欄なら対象のフォルダの中">
+            <FolderInputBox value={s.dest} onChange={(dest) => onChange({ ...s, dest })} />
+          </Field>
+          <Field label="どれにも近くないとき" hint="空欄なら動かしません">
+            <input
+              className="input small"
+              value={s.other}
+              placeholder="その他"
+              onChange={(e) => onChange({ ...s, other: e.target.value })}
+            />
+          </Field>
+          <p className="muted small">
+            フォルダの名前と、中にあるファイルの名前を手がかりに、いちばん近いフォルダへ移します。まず「試しに実行」で行き先を確かめるのがおすすめです。
+          </p>
+          <AiNote />
+        </>
+      )
+    case 'aiSummary':
+      return (
+        <>
+          <Field label="要約のしかた">
+            <Seg
+              value={s.each ? 'each' : 'one'}
+              options={[
+                ['one', 'まとめて 1 つ'],
+                ['each', '1 件ずつ']
+              ]}
+              onChange={(v) => onChange({ ...s, each: v === 'each' })}
+            />
+          </Field>
+          <Field label="ファイル名" hint="拡張子は .md。{{date}} / {{input.名前}} が使えます">
+            <input
+              className="input small"
+              value={s.name}
+              onChange={(e) => onChange({ ...s, name: e.target.value })}
+            />
+          </Field>
+          <Field label="置く場所（任意）" hint="空欄なら対象のフォルダ">
+            <FolderInputBox value={s.dir} onChange={(dir) => onChange({ ...s, dir })} />
+          </Field>
+          <p className="muted small">
+            文書・テキストだけを要約します（一度に 30
+            件まで）。要約用のモデルが必要です。対象のファイルはそのまま次へ進みます。
+          </p>
+          <AiNote />
         </>
       )
     case 'approve':

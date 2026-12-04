@@ -13,6 +13,8 @@ import { NewProjectModal } from './NewProjectModal'
 import { PdfConvertModal, pdfConvertible } from './PdfConvertModal'
 import { AiPanel } from './AiPanel'
 import { QuickRun } from './QuickRun'
+import { RunResultCard } from './WorkflowRunUI'
+import type { WorkflowRun } from '../../../shared/workflow'
 
 interface Props {
   action: { id: ActionId; nonce: number } | null
@@ -37,6 +39,23 @@ export function ActionHost({
   const toast = useToast()
   const [open, setOpen] = useState<ActionId | null>(null)
   const [pdfTargets, setPdfTargets] = useState<FsEntry[] | null>(null)
+  /** 丸ボタンから実行したワークフローの結果 */
+  const [flowResult, setFlowResult] = useState<WorkflowRun | null>(null)
+
+  /** ファイルを File Hub の一覧で見せる (そのフォルダを開いて選ぶ) */
+  const showFile = async (path: string): Promise<void> => {
+    const d = parentDir(path)
+    try {
+      const f = (await window.api.listDir(d)).find(
+        (x) => x.path.toLowerCase() === path.toLowerCase()
+      )
+      if (!f) throw new Error('見つかりません（移動・削除されたかもしれません）')
+      state.setCurrentDir(d)
+      state.setSelected(f)
+    } catch (e) {
+      toast('error', `${basename(path)}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
 
   useEffect(() => {
     if (!action) return
@@ -71,8 +90,14 @@ export function ActionHost({
           dir={state.currentDir}
           selection={selection}
           onClose={() => setOpen(null)}
-          onFinished={state.refresh}
+          onFinished={(r) => {
+            state.refresh()
+            setFlowResult(r)
+          }}
         />
+      )}
+      {flowResult && (
+        <RunResultCard run={flowResult} onShow={showFile} onClose={() => setFlowResult(null)} />
       )}
       {pdfTargets && (
         <PdfConvertModal

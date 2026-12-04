@@ -1,6 +1,8 @@
 /** ワークフローの部品のアイコン (編集画面・丸ボタンの実行画面で共通) */
 import {
   ArrowDownWideNarrow,
+  BookOpenText,
+  BrainCircuit,
   Bell,
   ChefHat,
   ClipboardList,
@@ -22,6 +24,7 @@ import {
   Pencil,
   ShieldCheck,
   Split,
+  Sparkles,
   SquareTerminal,
   Trash2,
   Upload,
@@ -49,6 +52,9 @@ export const STEP_ICON: Record<StepType, LucideIcon> = {
   pdf: FileText,
   newDoc: FilePlus2,
   list: ClipboardList,
+  aiFilter: Sparkles,
+  aiSort: BrainCircuit,
+  aiSummary: BookOpenText,
   gitCommit: GitCommitHorizontal,
   gitPush: Upload,
   gitPull: Download,

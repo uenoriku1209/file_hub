@@ -3,10 +3,24 @@ import { useEffect, useRef, useState } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { RotateCcw, CornerDownRight, Link2, Link2Off, FolderOpen } from 'lucide-react'
+import {
+  RotateCcw,
+  CornerDownRight,
+  Link2,
+  Link2Off,
+  FolderOpen,
+  PanelBottom,
+  PictureInPicture2,
+  Maximize2,
+  X
+} from 'lucide-react'
 import type { ShellInfo } from '../../../shared/types'
 import { errorMessage } from '../lib/format'
 import { stripAnsi } from '../lib/ansi'
+import { readPasteText } from '../lib/termPaste'
+
+/** ターミナルの出し方 (tab: タブで切り替え / split: プレビューの下 / pip: プレビューの上に小窓) */
+export type TermMode = 'tab' | 'split' | 'pip'
 
 const THEMES: Record<'light' | 'dark', ITheme> = {
   light: {
@@ -115,9 +129,22 @@ interface Props {
   visible: boolean
   /** コマンド画面から送られた文字列 (Enter は押さずに入力する) */
   inject?: { text: string; nonce: number } | null
+  /** 出し方と、その切り替え */
+  mode?: TermMode
+  onMode?: (m: TermMode) => void
+  /** 下・小窓のターミナルをしまう (シェルは動き続ける) */
+  onClose?: () => void
 }
 
-export function TerminalPanel({ cwd, visible, inject, handleRef }: Props): React.JSX.Element {
+export function TerminalPanel({
+  cwd,
+  visible,
+  inject,
+  handleRef,
+  mode = 'tab',
+  onMode,
+  onClose
+}: Props): React.JSX.Element {
   const theme = useTheme()
   const [shells, setShells] = useState<ShellInfo[]>([])
   const [shellId, setShellId] = useState('')
@@ -228,9 +255,7 @@ export function TerminalPanel({ cwd, visible, inject, handleRef }: Props): React
         return false
       }
       if (ev.key === 'v') {
-        navigator.clipboard
-          .readText()
-          .then((t) => idRef.current !== null && window.api.terminal.write(idRef.current, t))
+        readPasteText().then((t) => t && term.paste(t))
         ev.preventDefault()
         return false
       }
@@ -394,18 +419,20 @@ export function TerminalPanel({ cwd, visible, inject, handleRef }: Props): React
             <CornerDownRight size={14} />
           </button>
         )}
-        <select
-          className="select"
-          value={shellId}
-          onChange={(e) => setShellId(e.target.value)}
-          title="シェルを切り替え（再起動されます）"
-        >
-          {shells.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+        {mode !== 'pip' && (
+          <select
+            className="select"
+            value={shellId}
+            onChange={(e) => setShellId(e.target.value)}
+            title="シェルを切り替え（再起動されます）"
+          >
+            {shells.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           className="btn-icon small"
           title="再起動"
@@ -413,6 +440,42 @@ export function TerminalPanel({ cwd, visible, inject, handleRef }: Props): React
         >
           <RotateCcw size={14} />
         </button>
+        {onMode && (
+          <span className="term-modes">
+            {mode !== 'split' && (
+              <button
+                className="btn-icon small"
+                title="プレビューの下に並べる"
+                onClick={() => onMode('split')}
+              >
+                <PanelBottom size={14} />
+              </button>
+            )}
+            {mode !== 'pip' && (
+              <button
+                className="btn-icon small"
+                title="小窓にする（プレビューを見ながら使えます）"
+                onClick={() => onMode('pip')}
+              >
+                <PictureInPicture2 size={14} />
+              </button>
+            )}
+            {mode !== 'tab' && (
+              <button
+                className="btn-icon small"
+                title="タブで大きく表示"
+                onClick={() => onMode('tab')}
+              >
+                <Maximize2 size={14} />
+              </button>
+            )}
+            {mode !== 'tab' && onClose && (
+              <button className="btn-icon small" title="しまう（動き続けます）" onClick={onClose}>
+                <X size={14} />
+              </button>
+            )}
+          </span>
+        )}
       </div>
       <div className="term-area">
         <div className="term-host" ref={hostRef} />
