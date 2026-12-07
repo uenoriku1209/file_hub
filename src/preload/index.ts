@@ -25,6 +25,7 @@ import type {
 } from '../shared/devenv'
 import type {
   GateDecision,
+  ReviewItem,
   Recipe,
   RunOptions,
   WatchFolder,
@@ -203,8 +204,8 @@ const api: Api = {
     run: (id: string, o?: RunOptions) => call<WorkflowRun>('wf:run', id, o),
     rerun: (runId: string, index: number, stepMode?: boolean) =>
       call<WorkflowRun>('wf:rerun', runId, index, stepMode),
-    decide: (runId: string, gateId: string, d: GateDecision) =>
-      call<void>('wf:decide', runId, gateId, d),
+    decide: (runId: string, gateId: string, d: GateDecision, edits?: ReviewItem[]) =>
+      call<void>('wf:decide', runId, gateId, d, edits),
     cancel: (runId: string) => call<void>('wf:cancel', runId),
     exportFile: (id: string) => call<string | null>('wf:export', id),
     importFile: () => call<Workflow | null>('wf:import'),

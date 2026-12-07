@@ -32,6 +32,7 @@ import type {
 } from './ai'
 import type {
   GateDecision,
+  ReviewItem,
   Recipe,
   RunOptions,
   WatchFolder,
@@ -178,7 +179,7 @@ export interface Api {
     /** 前の実行の index 番目の手順から実行し直す */
     rerun(runId: string, index: number, stepMode?: boolean): Promise<WorkflowRun>
     /** 承認 / 却下 / 最後まで */
-    decide(runId: string, gateId: string, d: GateDecision): Promise<void>
+    decide(runId: string, gateId: string, d: GateDecision, edits?: ReviewItem[]): Promise<void>
     cancel(runId: string): Promise<void>
     /** 書き出したファイルのパス (やめたら null) */
     exportFile(id: string): Promise<string | null>

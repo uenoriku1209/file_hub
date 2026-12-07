@@ -45,6 +45,9 @@ import {
   STEP_INFO,
   WEEKDAYS,
   withDests,
+  withFields,
+  REVIEW_STEPS,
+  type ReviewItem,
   type CondGroup,
   type CondRule,
   type FileEvent,
@@ -706,6 +709,8 @@ interface RunCtx {
   newFolder?: string
   /** 条件で読んだフォルダの中身 */
   dirCache?: Map<string, string[]>
+  /** 確認して直す画面から返った予定 */
+  reviewEdits?: ReviewItem[]
 }
 
 interface StepResult {
@@ -720,6 +725,8 @@ class SkipError extends Error {}
 
 const activeRuns = new Map<string, RunCtx>()
 const gateWaiters = new Map<string, (d: GateDecision) => void>()
+/** 確認して直す画面から返った予定 */
+const gateEdits = new Map<string, ReviewItem[]>()
 
 /** 承認・ステップ実行で止まって、画面からの指示を待つ */
 async function waitGate(
@@ -752,6 +759,8 @@ async function waitGate(
   if (timer) clearTimeout(timer)
   closeNotice?.()
   gateWaiters.delete(key)
+  ctx.reviewEdits = gateEdits.get(key)
+  gateEdits.delete(key)
   run.gates = (run.gates ?? []).filter((x) => x.id !== gate.id)
   run.status = run.gates.length ? 'waiting' : 'running'
   pushRuns()
@@ -768,8 +777,19 @@ function openApp(runId?: string): void {
 }
 
 /** 画面からの指示 (承認 / 却下 / 最後まで) */
-export function decideGate(runId: string, gateId: string, d: GateDecision): void {
-  gateWaiters.get(`${runId}:${gateId}`)?.(d)
+export function decideGate(
+  runId: string,
+  gateId: string,
+  d: GateDecision,
+  edits?: ReviewItem[]
+): void {
+  const key = `${runId}:${gateId}`
+  if (edits && Array.isArray(edits))
+    gateEdits.set(
+      key,
+      edits.map((e) => ({ from: String(e.from), to: String(e.to ?? '') }))
+    )
+  gateWaiters.get(key)?.(d)
 }
 
 /** 実行を止める (待っているところもすべて止める) */
@@ -1071,7 +1091,203 @@ function recipeSummary(r: Recipe): string[] {
   return out
 }
 
+/** 意味で仕分ける: 分ける先ごとのファイル (もう入っているものは除く) */
+async function aiSortGroups(
+  s: Extract<Step, { type: 'aiSort' }>,
+  ctx: RunCtx
+): Promise<{ root: string; groups: Map<string, string[]>; labels: string[]; reused: number }> {
+  const root = resolveDir(s.dest, ctx) || baseDir(ctx)
+  if (!root) throw new Error('仕分け先のフォルダを指定してください')
+  const other = s.other.trim().replace(/[\\/:*?"<>|]/g, '_')
+  let labels = splitLabels(s.labels)
+  if (!labels.length) {
+    const list = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
+    labels = list
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !ignored(d.name))
+      .map((d) => d.name)
+      .filter((n) => n !== other)
+  }
+  if (!labels.length)
+    throw new Error('仕分け先にフォルダがありません。「分ける先」に名前を書いてください')
+  // 分ける先の説明: 名前 + (あれば) 中のファイル名
+  const descs = await Promise.all(
+    labels.map(async (l) => {
+      const names = (await fs.readdir(join(root, l)).catch(() => [] as string[]))
+        .filter((n) => !n.startsWith('.') && !ignored(n))
+        .slice(0, 30)
+      return names.length ? `${l}（例: ${names.join('、')}）` : l
+    })
+  )
+  const lv = await textVectors(descs, 'query')
+  const { vecs, reused } = await fileVectors(ctx.files, {
+    onProgress: () => {
+      if (ctx.ctl.cancelled) throw new Error('中止しました')
+    }
+  })
+  const best = ctx.files.map((f, i) => {
+    let k = 0
+    let sc = -2
+    lv.forEach((v, j) => {
+      const d = similarity(vecs[i], v)
+      if (d > sc) [sc, k] = [d, j]
+    })
+    return { f, label: labels[k], score: sc }
+  })
+  const topAll = Math.max(...best.map((b) => b.score))
+  const groups = new Map<string, string[]>()
+  for (const b of best) {
+    const sub = other && b.score < topAll - 0.15 ? other : b.label
+    if (norm(dirname(b.f)) === norm(join(root, sub))) continue // もう入っている
+    groups.set(sub, [...(groups.get(sub) ?? []), b.f])
+  }
+  return { root, groups, labels: other ? [...labels, other] : labels, reused }
+}
+
+type ReviewOp = 'move' | 'copy' | 'rename'
+
+/** 確認して直すための予定 (どのファイルを、どこへ・どんな名前に) */
+async function planOf(
+  s: Step,
+  ctx: RunCtx
+): Promise<{ op: ReviewOp; items: ReviewItem[]; choices: string[] }> {
+  switch (s.type) {
+    case 'move':
+    case 'copy': {
+      let dest = resolveDir(s.dest, ctx)
+      if (!dest) throw new Error('移動先のフォルダを指定してください')
+      if (s.subfolder.trim()) dest = join(dest, fillTemplate(s.subfolder.trim(), vars(ctx)))
+      return {
+        op: s.type,
+        items: ctx.files.map((f) => ({ from: f, to: join(dest, basename(f)) })),
+        choices: [dest]
+      }
+    }
+    case 'rename': {
+      const pattern = s.pattern.trim() || '{{date}}_{{name}}{{ext}}'
+      return {
+        op: 'rename',
+        items: ctx.files.map((f, i) => ({
+          from: f,
+          to: join(dirname(f), fillTemplate(pattern, fileVars(f, i)))
+        })),
+        choices: []
+      }
+    }
+    case 'sort': {
+      const root = resolveDir(s.dest, ctx) || baseDir(ctx)
+      if (!root) throw new Error('仕分け先のフォルダを指定してください')
+      const items: ReviewItem[] = []
+      for (const f of ctx.files) {
+        const sub = await sortFolderOf(f, s.by)
+        if (norm(dirname(f)) === norm(join(root, sub))) continue
+        items.push({ from: f, to: join(root, sub, basename(f)) })
+      }
+      return { op: 'move', items, choices: [...new Set(items.map((i) => dirname(i.to)))] }
+    }
+    case 'aiSort': {
+      const { root, groups, labels } = await aiSortGroups(s, ctx)
+      return {
+        op: 'move',
+        items: [...groups].flatMap(([sub, l]) =>
+          l.map((f) => ({ from: f, to: join(root, sub, basename(f)) }))
+        ),
+        choices: labels.map((l) => join(root, l))
+      }
+    }
+    default:
+      throw new Error('この手順は確認して直せません')
+  }
+}
+
+/** 確かめた予定どおりに動かす (行き先が空のものは外す) */
+async function applyPlan(op: ReviewOp, items: ReviewItem[], ctx: RunCtx): Promise<string[]> {
+  const out: string[] = []
+  for (const it of items) {
+    if (ctx.ctl.cancelled) throw new Error('中止しました')
+    if (!it.to.trim()) continue
+    const dir = dirname(it.to)
+    const name = basename(it.to).replace(/[\\/:*?"<>|]/g, '_')
+    const free = async (d: string, n: string, self?: string): Promise<string> => {
+      const t = join(d, n)
+      return existsSync(t) && (!self || norm(t) !== norm(self)) ? uniquePath(d, n) : t
+    }
+    let res: string
+    if (op !== 'copy' && norm(dirname(it.from)) === norm(dir)) {
+      // 同じフォルダの中: 名前だけ変える
+      if (basename(it.from) === name) {
+        out.push(it.from)
+        continue
+      }
+      const target = await free(dir, name, it.from)
+      markSelf([it.from, target])
+      res = await renamePath(it.from, basename(target))
+    } else {
+      await fs.mkdir(dir, { recursive: true })
+      markSelf([it.from])
+      const [p] = op === 'copy' ? await copyPaths([it.from], dir) : await movePaths([it.from], dir)
+      res = p
+      if (basename(p) !== name) {
+        const target = await free(dir, name, p)
+        markSelf([p, target])
+        res = await renamePath(p, basename(target))
+      }
+    }
+    markSelf([res])
+    if (op !== 'copy') ctx.touched.add(it.from)
+    ctx.touched.add(res)
+    out.push(res)
+  }
+  return out
+}
+
+/** 予定を見せて、直してもらってから動かす */
+async function reviewStep(s: Step, ctx: RunCtx): Promise<StepResult> {
+  need(ctx.files)
+  const plan = await planOf(s, ctx)
+  if (!plan.items.length) throw new SkipError('動かすファイルがありません（すべて済んでいます）')
+  const verb = plan.op === 'move' ? '移動' : plan.op === 'copy' ? 'コピー' : '名前の変更'
+  const d = await waitGate(ctx, {
+    kind: 'review',
+    label: STEP_INFO[s.type].label,
+    message: `${plan.items.length} 件の${verb}の予定を確かめてください`,
+    stepId: s.id,
+    review: plan
+  })
+  const edits = ctx.reviewEdits
+  ctx.reviewEdits = undefined
+  if (d === 'stop') return { message: '確認の画面で止めました', halt: true }
+  // 画面から返った予定は、もとの予定にあるファイルだけを使う
+  const known = new Map(plan.items.map((i) => [norm(i.from), i]))
+  const items = edits
+    ? edits
+        .filter((e) => known.has(norm(e.from)))
+        .map((e) => ({ from: known.get(norm(e.from))!.from, to: e.to }))
+    : plan.items
+  const skipped = plan.items.length - items.filter((i) => i.to.trim()).length
+  const out = await applyPlan(plan.op, items, ctx)
+  ctx.files = out
+  const changed = edits
+    ? items.filter((e) => e.to.trim() && known.get(norm(e.from))!.to !== e.to).length
+    : 0
+  return {
+    message:
+      `確かめて ${out.length} 件を${verb}しました` +
+      (changed ? `（${changed} 件は行き先・名前を直しました）` : '') +
+      (skipped ? `（${skipped} 件は外しました）` : '')
+  }
+}
+
 async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
+  const dry = ctx.dry
+  if (s.review && REVIEW_STEPS.includes(s.type)) {
+    if (!dry) return reviewStep(s, ctx)
+    const r = await execStepBody(s, ctx)
+    return { ...r, message: `${r.message}\n（実行するときは、動かす前に予定を確かめて直せます）` }
+  }
+  return execStepBody(s, ctx)
+}
+
+async function execStepBody(s: Step, ctx: RunCtx): Promise<StepResult> {
   const dry = ctx.dry
   switch (s.type) {
     case 'filter': {
@@ -1539,50 +1755,7 @@ async function execStep(s: Step, ctx: RunCtx): Promise<StepResult> {
     }
     case 'aiSort': {
       need(ctx.files)
-      const root = resolveDir(s.dest, ctx) || baseDir(ctx)
-      if (!root) throw new Error('仕分け先のフォルダを指定してください')
-      const other = s.other.trim().replace(/[\\/:*?"<>|]/g, '_')
-      let labels = splitLabels(s.labels)
-      if (!labels.length) {
-        const list = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
-        labels = list
-          .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !ignored(d.name))
-          .map((d) => d.name)
-          .filter((n) => n !== other)
-      }
-      if (!labels.length)
-        throw new Error('仕分け先にフォルダがありません。「分ける先」に名前を書いてください')
-      // 分ける先の説明: 名前 + (あれば) 中のファイル名
-      const descs = await Promise.all(
-        labels.map(async (l) => {
-          const names = (await fs.readdir(join(root, l)).catch(() => [] as string[]))
-            .filter((n) => !n.startsWith('.') && !ignored(n))
-            .slice(0, 30)
-          return names.length ? `${l}（例: ${names.join('、')}）` : l
-        })
-      )
-      const lv = await textVectors(descs, 'query')
-      const { vecs, reused } = await fileVectors(ctx.files, {
-        onProgress: () => {
-          if (ctx.ctl.cancelled) throw new Error('中止しました')
-        }
-      })
-      const best = ctx.files.map((f, i) => {
-        let k = 0
-        let sc = -2
-        lv.forEach((v, j) => {
-          const d = similarity(vecs[i], v)
-          if (d > sc) [sc, k] = [d, j]
-        })
-        return { f, label: labels[k], score: sc }
-      })
-      const topAll = Math.max(...best.map((b) => b.score))
-      const groups = new Map<string, string[]>()
-      for (const b of best) {
-        const sub = other && b.score < topAll - 0.15 ? other : b.label
-        if (norm(dirname(b.f)) === norm(join(root, sub))) continue // もう入っている
-        groups.set(sub, [...(groups.get(sub) ?? []), b.f])
-      }
+      const { root, groups, reused } = await aiSortGroups(s, ctx)
       if (!groups.size) throw new SkipError('仕分けるファイルがありません（すべて仕分け済み）')
       const lines = [...groups].map(
         ([sub, l]) =>
@@ -2011,7 +2184,10 @@ export async function runNow(id: string, o: RunOptions = {}): Promise<WorkflowRu
   const saved = data.workflows.find((x) => x.id === id)
   if (!saved) throw new Error('ワークフローが見つかりません')
   // その場で選んだ出力先は、この実行だけに使う (保存はしない)
-  const w = o.dests ? { ...saved, steps: withDests(saved.steps, o.dests) } : saved
+  const w =
+    o.dests || o.fields
+      ? { ...saved, steps: withFields(withDests(saved.steps, o.dests), o.fields) }
+      : saved
   const t = w.trigger
   const label = o.dry ? '試しに実行' : o.stepMode ? 'ステップ実行' : '手動で実行'
   let p: Promise<WorkflowRun>

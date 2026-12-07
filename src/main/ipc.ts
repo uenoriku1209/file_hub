@@ -64,6 +64,7 @@ import {
 } from './workflows'
 import type {
   GateDecision,
+  ReviewItem,
   Recipe,
   RecipeExport,
   RunOptions,
@@ -273,8 +274,8 @@ export function registerIpc(): void {
   handle('wf:rerun', (_e, runId: string, index: number, stepMode?: boolean) =>
     rerunFrom(runId, index, !!stepMode)
   )
-  handle('wf:decide', (_e, runId: string, gateId: string, d: GateDecision) =>
-    decideGate(runId, gateId, d)
+  handle('wf:decide', (_e, runId: string, gateId: string, d: GateDecision, edits?: ReviewItem[]) =>
+    decideGate(runId, gateId, d, edits)
   )
   handle('wf:cancel', (_e, runId: string) => cancelRun(runId))
   handle('wf:export', (e, id: string) => {

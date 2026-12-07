@@ -11,6 +11,7 @@ import {
   ExternalLink,
   File,
   FolderOpen,
+  ListChecks,
   Play,
   RotateCcw,
   Square,
@@ -21,6 +22,9 @@ import type { RunOptions, Workflow, WorkflowRun, WorkflowState } from '../../../
 import { needsInputs, RUN_LABEL, timeAgo } from '../lib/workflows'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
+import { REVIEW_OPEN_EVENT } from './ReviewDialog'
+import { AskFields, initialAsks, missingAsk, saveAsks, type AskValues } from './AskFields'
+import { askedFields } from '../../../shared/workflow'
 
 const short = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 const parentOf = (p: string): string => p.replace(/[\\/][^\\/]*$/, '')
@@ -147,6 +151,7 @@ export function useRunLauncher(): {
   const toast = useToast()
   const [pending, setPending] = useState<Pending | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
+  const [asks, setAsks] = useState<AskValues>({})
 
   const start = (w: Workflow, o: RunOptions): void => {
     window.api.workflows
@@ -160,20 +165,26 @@ export function useRunLauncher(): {
       .catch((e) => toast('error', errorMessage(e)))
   }
   const launch = (w: Workflow, o: RunOptions = {}): void => {
-    if (!needsInputs(w)) return start(w, o)
+    // 手動のときだけ聞く (自動のきっかけのものは設定の値で動かす)
+    const asking = w.trigger.type === 'manual' && askedFields(w.steps).length > 0
+    if (!needsInputs(w) && !asking) return start(w, o)
     const t = w.trigger
     if (t.type !== 'manual') return
     setValues(Object.fromEntries((t.inputs ?? []).map((i) => [i.key, i.default])))
+    setAsks(initialAsks(w))
     setPending({ w, o })
   }
 
   let dialog: React.JSX.Element | null = null
   if (pending && pending.w.trigger.type === 'manual') {
     const inputs = pending.w.trigger.inputs ?? []
-    const missing = inputs.some((i) => !values[i.key]?.trim())
+    const askMissing = missingAsk(pending.w, asks)
+    const missing = inputs.some((i) => !values[i.key]?.trim()) || !!askMissing
     const submit = (): void => {
       if (missing) return
-      start(pending.w, { ...pending.o, inputs: values })
+      const hasAsk = Object.keys(asks).length > 0
+      if (hasAsk) saveAsks(pending.w, asks)
+      start(pending.w, { ...pending.o, inputs: values, fields: hasAsk ? asks : undefined })
       setPending(null)
     }
     dialog = (
@@ -192,6 +203,7 @@ export function useRunLauncher(): {
             </button>
           </div>
           <div className="modal-body">
+            <AskFields w={pending.w} values={asks} onChange={setAsks} onEnter={submit} />
             {inputs.map((i) => (
               <div key={i.key} className="wf-field">
                 <label>{i.label || i.key}</label>
@@ -262,7 +274,9 @@ export function GateCards({
                   ? 'ステップ実行'
                   : g.kind === 'guard'
                     ? '自動実行の確認'
-                    : '承認待ち'}
+                    : g.kind === 'review'
+                      ? '予定の確認待ち'
+                      : '承認待ち'}
                 ・{r.name}
                 {g.deadline
                   ? `・${Math.max(0, Math.round((g.deadline - Date.now()) / 60000))} 分後に自動で決定`
@@ -283,6 +297,20 @@ export function GateCards({
                 </button>
                 <button className="btn small" onClick={() => decide(r, g.id, 'stop')}>
                   <Square size={12} /> 止める
+                </button>
+              </>
+            ) : g.kind === 'review' ? (
+              <>
+                <button
+                  className="btn small btn-primary"
+                  onClick={() =>
+                    window.dispatchEvent(new CustomEvent(REVIEW_OPEN_EVENT, { detail: g.id }))
+                  }
+                >
+                  <ListChecks size={13} /> 確かめる
+                </button>
+                <button className="btn small" onClick={() => decide(r, g.id, 'stop')}>
+                  <X size={13} /> 止める
                 </button>
               </>
             ) : (

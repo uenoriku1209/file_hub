@@ -36,6 +36,8 @@ import {
   PICK_BY,
   SORT_BY,
   AI_STRENGTH,
+  ASK_FIELDS,
+  REVIEW_STEPS,
   isAutoTrigger,
   recipeSteps,
   STEP_GROUPS,
@@ -241,6 +243,67 @@ function FolderInputBox({
       >
         選ぶ…
       </button>
+    </div>
+  )
+}
+
+/** 実行時に聞く・確認して直す (手順ごと) */
+function RunTimeOpts({
+  s,
+  manual,
+  onChange
+}: {
+  s: Step
+  manual: boolean
+  onChange: (s: Step) => void
+}): React.JSX.Element | null {
+  const fields = ASK_FIELDS[s.type] ?? []
+  const canReview = REVIEW_STEPS.includes(s.type)
+  if (!fields.length && !canReview) return null
+  const ask = s.ask ?? []
+  const toggle = (key: string, on: boolean): void => {
+    const next = on ? [...new Set([...ask, key])] : ask.filter((k) => k !== key)
+    onChange({ ...s, ask: next.length ? next : undefined })
+  }
+  return (
+    <div className="wf-runtime">
+      {fields.length > 0 && (
+        <>
+          <h5>実行時に決める</h5>
+          <p className="muted small">
+            チェックした項目は、丸ボタンや「実行」から動かすときに、その場で入力・選択します（前回の値が最初から入ります）。
+            {!manual && ' 自動で動くときは、上の設定の値を使います。'}
+          </p>
+          <div className="wf-runtime-list">
+            {fields.map((f) => (
+              <label key={f.key} className="wf-check">
+                <input
+                  type="checkbox"
+                  checked={ask.includes(f.key)}
+                  onChange={(e) => toggle(f.key, e.target.checked)}
+                />
+                {f.label}
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+      {canReview && (
+        <>
+          <h5>確かめてから動かす</h5>
+          <label className="wf-check">
+            <input
+              type="checkbox"
+              checked={!!s.review}
+              onChange={(e) => onChange({ ...s, review: e.target.checked || undefined })}
+            />
+            動かす前に予定を一覧で見せて、行き先・名前を直したり外したりできるようにする
+          </label>
+          {s.review && !manual && (
+            <p className="muted small">自動で動くときは、通知を出して確認されるまで待ちます。</p>
+          )}
+        </>
+      )}
     </div>
   )
 }
@@ -2062,6 +2125,11 @@ export function WorkflowEditor({
                 onChange={(s) => setSteps(replaceStep(w.steps, s))}
                 recipes={recipes}
                 onLane={(op, lane) => editLanes(selected.id, op, lane)}
+              />
+              <RunTimeOpts
+                s={selected}
+                manual={w.trigger.type === 'manual'}
+                onChange={(s) => setSteps(replaceStep(w.steps, s))}
               />
             </>
           ) : (

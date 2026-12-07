@@ -4033,3 +4033,104 @@ code {
   font-size: 12.5px;
   color: var(--text-2);
 }
+
+/* ---------------- 実行時に決める・確かめてから動かす ---------------- */
+
+.wf-runtime {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wf-runtime h5 {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+.wf-runtime p {
+  margin: 0;
+}
+.wf-runtime-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+/* ---------------- 確かめてから動かす ---------------- */
+
+.modal.rv {
+  width: min(760px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+}
+.rv-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 18px 20px 10px;
+}
+.rv-head h2 {
+  margin: 0 0 2px;
+  font-size: 16px;
+}
+.rv-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 20px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.rv-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 12px;
+}
+.rv-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1.3fr);
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+.rv-row:hover {
+  background: var(--accent-soft);
+}
+.rv-row.off .rv-from,
+.rv-row.off .rv-to {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.rv-from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+.rv-arrow {
+  color: var(--muted);
+}
+.rv-to .select,
+.rv-name {
+  width: 100%;
+  min-width: 0;
+}
+.modal.rv .modal-foot {
+  border-top: 1px solid var(--line);
+}
+.ask-req {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+.qr-field label svg {
+  vertical-align: -2px;
+  color: var(--muted);
+}

@@ -154,7 +154,7 @@ export const isGroup = (r: CondRule | CondGroup): r is CondGroup => 'mode' in r
 
 /* ---------------- 手順 ---------------- */
 
-export type Step =
+type StepBody =
   | { id: string; type: 'filter'; cond: CondGroup }
   /** 当てはまらなければ、ここで終わる (ファイルは絞らない) */
   | { id: string; type: 'if'; cond: CondGroup }
@@ -262,6 +262,16 @@ export type Step =
       join: 'all' | 'any'
     }
 
+/** どの手順にも付けられる設定 */
+export interface StepOpts {
+  /** 手動で実行するとき、その場で決める項目 (ASK_FIELDS の key) */
+  ask?: string[]
+  /** 移動・名前の変更などの前に、予定を見せて直せるようにする */
+  review?: boolean
+}
+
+export type Step = StepBody & StepOpts
+
 export type StepType = Step['type']
 
 /** 自動で動くとき、前に承認を挟む手順 */
@@ -293,6 +303,88 @@ export function withDests(steps: Step[], dests: Record<string, string> | undefin
     const f = DEST_FIELD[s.type]
     const v = dests[s.id]
     return f && v ? ({ ...s, [f.key]: v } as Step) : s
+  })
+}
+
+/* ---------------- 実行時に聞く・確認して直す ---------------- */
+
+export type AskKind = 'folder' | 'file' | 'text'
+
+/** 「実行時に聞く」にできる項目 */
+export const ASK_FIELDS: Partial<
+  Record<StepType, { key: string; label: string; kind: AskKind; required?: boolean }[]>
+> = {
+  move: [
+    { key: 'dest', label: '移動先', kind: 'folder', required: true },
+    { key: 'subfolder', label: 'その中のフォルダ名', kind: 'text' }
+  ],
+  copy: [
+    { key: 'dest', label: 'コピー先', kind: 'folder', required: true },
+    { key: 'subfolder', label: 'その中のフォルダ名', kind: 'text' }
+  ],
+  rename: [{ key: 'pattern', label: '新しい名前', kind: 'text', required: true }],
+  zip: [{ key: 'dest', label: 'zip を置く場所', kind: 'folder' }],
+  pdf: [{ key: 'dest', label: 'PDF を置く場所', kind: 'folder' }],
+  unzip: [{ key: 'dest', label: '展開先', kind: 'folder' }],
+  mkdir: [
+    { key: 'name', label: 'フォルダの名前', kind: 'text', required: true },
+    { key: 'parent', label: '作る場所', kind: 'folder' }
+  ],
+  sort: [{ key: 'dest', label: '仕分け先', kind: 'folder' }],
+  cleanEmpty: [{ key: 'dest', label: '片付けるフォルダ', kind: 'folder' }],
+  newDoc: [
+    { key: 'name', label: 'ファイル名', kind: 'text', required: true },
+    { key: 'dir', label: '作る場所', kind: 'folder' }
+  ],
+  list: [
+    { key: 'name', label: 'ファイル名', kind: 'text' },
+    { key: 'dir', label: '置く場所', kind: 'folder' }
+  ],
+  aiFilter: [
+    { key: 'query', label: '探す内容', kind: 'text' },
+    { key: 'sample', label: '見本のファイル', kind: 'file' }
+  ],
+  aiSort: [
+    { key: 'labels', label: '分ける先', kind: 'text' },
+    { key: 'dest', label: '仕分け先', kind: 'folder' }
+  ],
+  aiSummary: [
+    { key: 'name', label: 'ファイル名', kind: 'text' },
+    { key: 'dir', label: '置く場所', kind: 'folder' }
+  ],
+  gitCommit: [{ key: 'message', label: 'コミットのメッセージ', kind: 'text', required: true }],
+  notify: [{ key: 'body', label: '通知の本文', kind: 'text' }]
+}
+
+/** 「確認して直す」が使える手順 (ファイルを動かす・名前を変える) */
+export const REVIEW_STEPS: StepType[] = ['move', 'copy', 'rename', 'sort', 'aiSort']
+
+/** 確認して直す予定の 1 件 */
+export interface ReviewItem {
+  from: string
+  /** 行き先 (フルパス)。空なら外す */
+  to: string
+}
+
+/** 「実行時に聞く」項目の一覧 (手順の順) */
+export function askedFields(
+  steps: Step[]
+): { step: Step; key: string; label: string; kind: AskKind; required?: boolean }[] {
+  return allSteps(steps).flatMap((s) =>
+    (ASK_FIELDS[s.type] ?? []).filter((f) => s.ask?.includes(f.key)).map((f) => ({ step: s, ...f }))
+  )
+}
+
+/** 手順の項目を、手動の実行で決めた値に置き換える */
+export function withFields(
+  steps: Step[],
+  fields: Record<string, Record<string, string>> | undefined
+): Step[] {
+  if (!fields || !Object.keys(fields).length) return steps
+  return steps.map((s) => {
+    if (s.type === 'parallel') return { ...s, lanes: s.lanes.map((l) => withFields(l, fields)) }
+    const v = fields[s.id]
+    return v ? ({ ...s, ...v } as Step) : s
   })
 }
 
@@ -404,10 +496,12 @@ export interface RunStepLog {
 /** 承認・ステップ実行で止まっているところ */
 export interface RunGate {
   id: string
-  kind: 'approve' | 'guard' | 'step'
+  kind: 'approve' | 'guard' | 'step' | 'review'
   label: string
   message: string
   since: number
+  /** 確認して直す: 予定と、行き先の候補 */
+  review?: { op: 'move' | 'copy' | 'rename'; items: ReviewItem[]; choices: string[] }
   /** この時刻を過ぎたら自動で決める */
   deadline?: number
   stepId?: string
@@ -465,6 +559,8 @@ export interface RunOptions {
   files?: string[]
   /** 手順の id → その場で選んだ出力先 */
   dests?: Record<string, string>
+  /** 手順の id → 「実行時に聞く」項目の値 */
+  fields?: Record<string, Record<string, string>>
 }
 
 /* ---------------- 部品の一覧 (画面の表示用) ---------------- */
@@ -847,6 +943,18 @@ export function splitLabels(t: string): string[] {
 
 /** 手順の一行説明 */
 export function stepSummary(s: Step, recipes: Recipe[] = []): string {
+  const asked = (ASK_FIELDS[s.type] ?? []).filter((f) => s.ask?.includes(f.key))
+  const extra = [
+    asked.length ? `${asked.map((f) => f.label).join('・')}は実行時に決める` : '',
+    s.review ? '確かめてから動かす' : ''
+  ].filter(Boolean)
+  // 実行時に決める出力先は「未指定」と出さない
+  if ((s.type === 'move' || s.type === 'copy') && s.ask?.includes('dest')) return extra.join('・')
+  const body = stepBody(s, recipes)
+  return extra.length ? `${body}・${extra.join('・')}` : body
+}
+
+function stepBody(s: Step, recipes: Recipe[]): string {
   switch (s.type) {
     case 'filter':
     case 'if':

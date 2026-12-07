@@ -32,6 +32,7 @@ import { STEP_ICON } from '../lib/stepIcons'
 import { errorMessage } from '../lib/format'
 import { useToast } from '../lib/toast'
 import { store } from '../lib/store'
+import { AskFields, initialAsks, isAsked, missingAsk, saveAsks, type AskValues } from './AskFields'
 
 type Target = 'dir' | 'selection' | 'own' | 'pick'
 
@@ -57,6 +58,8 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
   const [picked, setPicked] = useState('')
   const [values, setValues] = useState<Record<string, string>>({})
   const [dests, setDests] = useState<Record<string, string>>({})
+  /** 実行時に決める項目 (null ならまだ触っていない: 前回の値を使う) */
+  const [asks, setAsks] = useState<AskValues | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -101,6 +104,7 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
     store.set('quickrun.last', x.id)
     setValues({})
     setDests({})
+    setAsks(null)
   }
 
   // 入力項目 (フォルダの項目は、空なら対象のフォルダを入れておく)
@@ -110,8 +114,14 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
   const missing = inputs.filter((i) => !valueOf(i.key, i.kind, i.default).trim())
 
   // 出力先を持つ手順
+  const askVals = asks ?? initialAsks(w)
+  const askMissing = missingAsk(w, askVals)
+  // 実行時に決める項目になっている出力先は、ここには出さない
   const destSteps = w
-    ? allSteps(w.steps).filter((s): s is Step => s.type !== 'parallel' && !!DEST_FIELD[s.type])
+    ? allSteps(w.steps).filter(
+        (s): s is Step =>
+          s.type !== 'parallel' && !!DEST_FIELD[s.type] && !isAsked(s, DEST_FIELD[s.type]!.key)
+      )
     : []
   const destOf = (s: Step): string =>
     dests[s.id] ?? String((s as unknown as Record<string, unknown>)[DEST_FIELD[s.type]!.key] ?? '')
@@ -120,7 +130,7 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
   )
 
   const noFolder = target !== 'own' && !folder
-  const canRun = !!w && !busy && !missing.length && !needDest.length && !noFolder
+  const canRun = !!w && !busy && !missing.length && !needDest.length && !noFolder && !askMissing
 
   const run = async (o: Pick<RunOptions, 'dry' | 'stepMode'> = {}): Promise<void> => {
     if (!w || !canRun) return
@@ -128,8 +138,10 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
     const opts: RunOptions = {
       ...o,
       inputs: Object.fromEntries(inputs.map((i) => [i.key, valueOf(i.key, i.kind, i.default)])),
-      dests: Object.keys(dests).length ? dests : undefined
+      dests: Object.keys(dests).length ? dests : undefined,
+      fields: Object.keys(askVals).length ? askVals : undefined
     }
+    if (Object.keys(askVals).length) saveAsks(w, askVals)
     if (target === 'selection') opts.files = files.map((f) => f.path)
     if (target !== 'own') opts.folder = folder
     try {
@@ -328,6 +340,18 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
                   </div>
                 </section>
 
+                {Object.keys(askVals).length > 0 && (
+                  <section className="qr-sec qr-ask">
+                    <h4>この実行で決めること</h4>
+                    <AskFields
+                      w={w}
+                      values={askVals}
+                      onChange={setAsks}
+                      onEnter={() => void run()}
+                    />
+                  </section>
+                )}
+
                 {inputs.length > 0 && (
                   <section className="qr-sec">
                     <h4>実行するときの入力</h4>
@@ -415,13 +439,15 @@ export function QuickRun({ dir, selection, onClose, onFinished }: Props): React.
           <span className="muted small qr-why">
             {noFolder
               ? '対象のフォルダを選んでください'
-              : missing.length
-                ? `「${missing[0].label || missing[0].key}」を入力してください`
-                : needDest.length
-                  ? `${DEST_FIELD[needDest[0].type]!.label}を選んでください`
-                  : w
-                    ? `対象: ${target === 'selection' ? `選んだ ${files.length} 件` : folder ? short(folder) : 'なし'}`
-                    : ''}
+              : askMissing
+                ? `「${askMissing}」を決めてください`
+                : missing.length
+                  ? `「${missing[0].label || missing[0].key}」を入力してください`
+                  : needDest.length
+                    ? `${DEST_FIELD[needDest[0].type]!.label}を選んでください`
+                    : w
+                      ? `対象: ${target === 'selection' ? `選んだ ${files.length} 件` : folder ? short(folder) : 'なし'}`
+                      : ''}
           </span>
           <span className="spacer" />
           <button
