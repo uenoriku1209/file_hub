@@ -10,7 +10,6 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
-  Circle,
   ExternalLink,
   FolderGit2,
   UserRound,
@@ -23,6 +22,7 @@ import {
 } from 'lucide-react'
 import type { GitBranches, GitSetupOptions, GitStatus, GitStepLog } from '../../../shared/git'
 import { explainGitError, isStagedFile } from '../../../shared/git'
+import { GitGraphView } from './GitGraph'
 import { isShellNoise, stripAnsi, toLines } from '../lib/ansi'
 import type { TerminalHandle } from './TerminalPanel'
 import { basename, errorMessage } from '../lib/format'
@@ -109,7 +109,7 @@ export function GitPanel(p: Props): React.JSX.Element {
       const r = await fn()
       toast(
         'success',
-        done ?? (typeof r === 'string' && r.length < 80 ? r : `${label}が完了しました`)
+        done ?? (typeof r === 'string' && r.length < 160 ? r : `${label}が完了しました`)
       )
       await load()
       p.onChanged()
@@ -654,7 +654,6 @@ function RepoView({
 }): React.JSX.Element {
   const root = status.root!
   const [target, setTarget] = useState('')
-  const [newBranch, setNewBranch] = useState('')
   const [remoteUrl, setRemoteUrl] = useState('')
   const [name, setName] = useState(status.user?.name ?? '')
   const [email, setEmail] = useState(status.user?.email ?? '')
@@ -778,10 +777,18 @@ function RepoView({
       {/* add → commit → push の流れ */}
       <GitFlow status={status} busy={busy} act={act} onPush={onPush} />
 
-      {/* ブランチ */}
+      {/* ブランチと履歴 (樹形図) */}
       <div className="git-section">
         <h3>
-          <GitBranch size={15} /> ブランチ
+          <GitBranch size={15} /> ブランチと履歴
+        </h3>
+        <GitGraphView root={root} status={status} busy={busy} act={act} />
+      </div>
+
+      {/* 一覧から切り替え (リモートのブランチなど、樹形図に出ていないもの) */}
+      <div className="git-section">
+        <h3>
+          <GitBranch size={15} /> 一覧から切り替え
         </h3>
         <div className="key-row">
           <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
@@ -810,53 +817,6 @@ function RepoView({
             切り替え
           </button>
         </div>
-        <div className="key-row">
-          <input
-            className="input"
-            value={newBranch}
-            onChange={(e) => setNewBranch(e.target.value)}
-            placeholder="新しいブランチ名（例: feature/pdf）"
-            spellCheck={false}
-          />
-          <button
-            className="btn small"
-            disabled={!!busy || !newBranch.trim()}
-            onClick={async () => {
-              if (
-                await act(
-                  'ブランチの作成',
-                  () => window.api.git.switchBranch(root, newBranch.trim(), true),
-                  `「${newBranch.trim()}」を作成して切り替えました`
-                )
-              )
-                setNewBranch('')
-            }}
-          >
-            作成して切り替え
-          </button>
-        </div>
-      </div>
-
-      {/* 履歴 */}
-      <div className="git-section">
-        <h3>
-          <Circle size={13} /> 最近のコミット
-        </h3>
-        {status.log?.length ? (
-          <ul className="git-log">
-            {status.log.map((l) => (
-              <li key={l.hash}>
-                <span className="mono-text muted">{l.hash}</span>
-                <span className="git-log-subject">{l.subject}</span>
-                <span className="muted small-text">
-                  {l.author}・{l.date}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted small-text">まだコミットがありません。</p>
-        )}
       </div>
     </div>
   )

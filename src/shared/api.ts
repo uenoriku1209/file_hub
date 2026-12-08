@@ -13,7 +13,15 @@ import type {
   ShellInfo,
   SlidePreview
 } from './types'
-import type { GitBranches, GitSetupOptions, GitStatus, GitStepLog, SavedCommand } from './git'
+import type {
+  GitBranches,
+  GitGraph,
+  GitRestoreMode,
+  GitSetupOptions,
+  GitStatus,
+  GitStepLog,
+  SavedCommand
+} from './git'
 import type {
   DevEnv,
   DevLog,
@@ -126,6 +134,15 @@ export interface Api {
     removeRemote(dir: string, name: string): Promise<void>
     setIdentity(dir: string, name: string, email: string): Promise<void>
     setup(dir: string, o: GitSetupOptions): Promise<void>
+    /** すべてのブランチの履歴 (樹形図用) */
+    graph(dir: string, limit?: number): Promise<GitGraph>
+    /** そのコミットから新しいブランチを作って切り替える */
+    branchAt(dir: string, name: string, hash: string): Promise<string>
+    /** その時点の中身を見る (ブランチから外れる) */
+    viewAt(dir: string, hash: string): Promise<string>
+    deleteBranch(dir: string, name: string): Promise<string>
+    /** 前の状態に戻す */
+    restore(dir: string, hash: string, mode: GitRestoreMode): Promise<string>
     onSetupStep(cb: (log: GitStepLog) => void): () => void
   }
   pdfEngines(): Promise<PdfEngines>

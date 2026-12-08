@@ -2,7 +2,17 @@
 import { execFile } from 'child_process'
 import { promises as fs, existsSync } from 'fs'
 import { join } from 'path'
-import type { GitBranches, GitFile, GitSetupOptions, GitStatus, GitStepLog } from '../shared/git'
+import type {
+  GitBranches,
+  GitFile,
+  GitGraph,
+  GitRestoreMode,
+  GitSetupOptions,
+  GitStatus,
+  GitStepLog,
+  GraphCommit,
+  GraphRef
+} from '../shared/git'
 import { explainGitError, isStagedFile } from '../shared/git'
 
 export { explainGitError }
@@ -259,6 +269,153 @@ export async function gitSetIdentity(dir: string, name: string, email: string): 
   if (!name.trim() || !email.trim()) throw new Error('名前とメールアドレスを入力してください')
   await must(['config', '--global', 'user.name', name.trim()], dir)
   await must(['config', '--global', 'user.email', email.trim()], dir)
+}
+
+/* ---------------- 樹形図・前の状態に戻す ---------------- */
+
+const SEP = String.fromCharCode(31)
+
+/** すべてのブランチの履歴 (新しい順)。limit 件まで */
+export async function gitGraph(dir: string, limit = 150): Promise<GitGraph> {
+  const head = await git(['rev-parse', 'HEAD'], dir)
+  const br = await git(['symbolic-ref', '-q', '--short', 'HEAD'], dir)
+  const branch = br.code === 0 ? br.stdout.trim() : null
+  const dirty = (await git(['status', '--porcelain'], dir)).stdout.trim() !== ''
+  if (head.code !== 0)
+    return { head: null, branch, detached: false, commits: [], more: false, dirty }
+  const fmt = ['%H', '%h', '%P', '%an', '%ar', '%aI', '%s', '%D'].join('%x1f')
+  // --decorate=full で refs/heads/… の形にして、ローカル・リモート・タグを見分ける
+  const r = await must(
+    ['log', '--all', '--date-order', '--decorate=full', `--format=${fmt}`, '-n', String(limit + 1)],
+    dir
+  )
+  const lines = r.split(/\r?\n/).filter((l) => l.includes(SEP))
+  const commits: GraphCommit[] = lines.slice(0, limit).map((l) => {
+    const [hash, short, parents, author, when, date, subject, deco] = l.split(SEP)
+    const refs: GraphRef[] = []
+    for (const part of (deco ?? '').split(',')) {
+      let raw = part.trim()
+      let current = false
+      if (raw.startsWith('HEAD -> ')) {
+        raw = raw.slice(8)
+        current = true
+      }
+      if (raw.startsWith('tag: ')) raw = raw.slice(5)
+      if (raw.startsWith('refs/heads/'))
+        refs.push({ kind: 'local', name: raw.slice(11), ...(current ? { current } : {}) })
+      else if (raw.startsWith('refs/remotes/') && !raw.endsWith('/HEAD'))
+        refs.push({ kind: 'remote', name: raw.slice(13) })
+      else if (raw.startsWith('refs/tags/')) refs.push({ kind: 'tag', name: raw.slice(10) })
+    }
+    // いまのブランチを先頭に
+    refs.sort((a, b) => Number(!!b.current) - Number(!!a.current))
+    return {
+      hash,
+      short,
+      parents: parents ? parents.split(' ').filter(Boolean) : [],
+      author,
+      when,
+      date,
+      subject,
+      refs
+    }
+  })
+  return {
+    head: head.stdout.trim(),
+    branch,
+    detached: !branch,
+    commits,
+    more: lines.length > limit,
+    dirty
+  }
+}
+
+async function commitExists(dir: string, hash: string): Promise<string> {
+  if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw new Error('コミットの指定が正しくありません')
+  const r = await git(['rev-parse', '--verify', '--quiet', `${hash}^{commit}`], dir)
+  if (r.code !== 0) throw new Error('そのコミットが見つかりません')
+  return r.stdout.trim()
+}
+
+async function mustBeClean(dir: string, what: string): Promise<void> {
+  const st = await git(['status', '--porcelain'], dir)
+  if (st.stdout.trim())
+    throw new Error(
+      `コミットしていない変更があるため、${what}できません。先にコミットするか、変更を取り消してください`
+    )
+}
+
+/** 指定したコミットから、新しいブランチを作って切り替える */
+export async function gitBranchAt(dir: string, name: string, hash: string): Promise<string> {
+  await checkBranchName(name, dir)
+  const h = await commitExists(dir, hash)
+  await must(['switch', '-c', name.trim(), h], dir)
+  return `「${name.trim()}」を作って切り替えました`
+}
+
+/** その時点の中身を見る (ブランチから外れた状態にする) */
+export async function gitViewAt(dir: string, hash: string): Promise<string> {
+  const h = await commitExists(dir, hash)
+  await mustBeClean(dir, 'その時点を見ることが')
+  await must(['switch', '--detach', h], dir)
+  return 'その時点の中身にしました（ブランチから外れています。元のブランチに戻れます）'
+}
+
+/** ブランチを消す (まだ取り込まれていない記録があるときは消さない) */
+export async function gitDeleteBranch(dir: string, name: string): Promise<string> {
+  await checkBranchName(name, dir)
+  const r = await git(['branch', '-d', name], dir)
+  if (r.code !== 0) {
+    if (/not fully merged/i.test(r.stderr))
+      throw new Error(
+        `「${name}」には、ほかのブランチに取り込まれていない記録があるため消しませんでした`
+      )
+    throw new Error(explainGitError(r.stderr || r.stdout))
+  }
+  return `「${name}」を消しました`
+}
+
+/**
+ * 前の状態に戻す。
+ * restore: その時点の中身に戻す新しいコミットを作る (履歴は残る・いちばん安全)
+ * revert: そのコミットの変更だけを打ち消すコミットを作る
+ * reset: その時点より後の記録を消す (消す前に、今の位置を backup/ ブランチに残す)
+ */
+export async function gitRestore(dir: string, hash: string, mode: GitRestoreMode): Promise<string> {
+  const h = await commitExists(dir, hash)
+  await mustBeClean(dir, '戻すことが')
+  const subject = (await must(['log', '-1', '--format=%s', h], dir)).trim()
+  const short = h.slice(0, 7)
+  if (mode === 'revert') {
+    const parents = (await must(['log', '-1', '--format=%P', h], dir)).trim().split(' ')
+    const r = await git(['revert', '--no-edit', ...(parents.length > 1 ? ['-m', '1'] : []), h], dir)
+    if (r.code !== 0) {
+      await git(['revert', '--abort'], dir)
+      throw new Error(
+        'ほかの変更とぶつかったため、打ち消せませんでした（何も変えていません）。詳細: ' +
+          (r.stderr || r.stdout).slice(0, 300)
+      )
+    }
+    return `「${subject}」の変更を打ち消すコミットを作りました`
+  }
+  if (mode === 'restore') {
+    await must(['restore', '--source', h, '--staged', '--worktree', ':/'], dir)
+    const st = await git(['status', '--porcelain'], dir)
+    if (!st.stdout.trim()) return 'すでにその時点と同じ中身です'
+    await must(['commit', '-m', `「${subject}」(${short}) の時点に戻す`], dir)
+    return `「${subject}」の時点の中身に戻すコミットを作りました`
+  }
+  // reset: 先に今の位置を残す
+  const br = await git(['symbolic-ref', '-q', '--short', 'HEAD'], dir)
+  if (br.code !== 0) throw new Error('ブランチから外れているときは、この戻し方はできません')
+  const name = br.stdout.trim()
+  const d = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  const backup = `backup/${name}-${stamp}`
+  await must(['branch', backup], dir)
+  await must(['reset', '--hard', h], dir)
+  return `「${subject}」の時点まで戻しました。消した記録は「${backup}」に残してあります`
 }
 
 /* ---------------- 初期設定 (リポジトリ作成 → 初回コミット → プッシュ) ---------------- */

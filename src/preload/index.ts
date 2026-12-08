@@ -10,6 +10,8 @@ import type {
 import type { Api } from '../shared/api'
 import type {
   GitBranches,
+  GitGraph,
+  GitRestoreMode,
   GitSetupOptions,
   GitStatus,
   GitStepLog,
@@ -141,6 +143,13 @@ const api: Api = {
     setIdentity: (dir: string, name: string, email: string) =>
       call<void>('git:identity', dir, name, email),
     setup: (dir: string, o: GitSetupOptions) => call<void>('git:setup', dir, o),
+    graph: (dir: string, limit?: number) => call<GitGraph>('git:graph', dir, limit),
+    branchAt: (dir: string, name: string, hash: string) =>
+      call<string>('git:branchAt', dir, name, hash),
+    viewAt: (dir: string, hash: string) => call<string>('git:viewAt', dir, hash),
+    deleteBranch: (dir: string, name: string) => call<string>('git:deleteBranch', dir, name),
+    restore: (dir: string, hash: string, mode: GitRestoreMode) =>
+      call<string>('git:restore', dir, hash, mode),
     onSetupStep: (cb: (log: GitStepLog) => void) => {
       const l = (_: unknown, log: GitStepLog): void => cb(log)
       ipcRenderer.on('git:setupStep', l)

@@ -131,3 +131,98 @@ export function explainGitError(text: string): string {
 export function isStagedFile(f: Pick<GitFile, 'x'>): boolean {
   return f.x !== ' ' && f.x !== '?' && f.x !== '!'
 }
+
+/* ---------------- 履歴の樹形図 ---------------- */
+
+export interface GraphRef {
+  kind: 'local' | 'remote' | 'tag'
+  name: string
+  /** いま使っているブランチ */
+  current?: boolean
+}
+
+export interface GraphCommit {
+  hash: string
+  short: string
+  parents: string[]
+  author: string
+  /** 「3 日前」など */
+  when: string
+  /** ISO の日時 */
+  date: string
+  subject: string
+  refs: GraphRef[]
+}
+
+export interface GitGraph {
+  /** いまの位置 (HEAD) のコミット */
+  head: string | null
+  branch: string | null
+  detached: boolean
+  commits: GraphCommit[]
+  /** もっと古い記録がある */
+  more: boolean
+  /** コミットしていない変更がある */
+  dirty: boolean
+}
+
+/** 戻し方 (restore: 打ち消すコミットを作る / reset: 後の記録ごと消す / revert: その 1 件だけ打ち消す) */
+export type GitRestoreMode = 'restore' | 'reset' | 'revert'
+
+/** 樹形図の 1 行の線 */
+export interface GraphRow {
+  /** このコミットの列 */
+  col: number
+  /** 上から来て、下へ抜ける線 (from: この行の上端の列 → to: 下端の列) */
+  lines: { from: number; to: number; parent?: boolean }[]
+  /** 上から入ってくる線の列 (このコミットに合流する) */
+  ins: number[]
+  /** この行のあとに使っている列の数 */
+  width: number
+}
+
+/**
+ * コミットを列に並べる (新しい順の一覧から)。
+ * 列 = まだ出てきていない親を待っている線。子が来たらその列に置き、親は同じ列 (1 番目の親) か新しい列へ
+ */
+export function layoutGraph(commits: GraphCommit[]): GraphRow[] {
+  const lanes: (string | null)[] = []
+  const rows: GraphRow[] = []
+  const known = new Set(commits.map((c) => c.hash))
+  for (const c of commits) {
+    // このコミットを待っている列
+    const waiting = lanes.flatMap((h, i) => (h === c.hash ? [i] : []))
+    let col = waiting[0] ?? lanes.indexOf(null)
+    if (col < 0) col = lanes.length
+    const before = [...lanes]
+    lanes[col] = null
+    for (const i of waiting) lanes[i] = null
+    // 親を列に入れる (1 番目の親は同じ列。ほかの親は、待っている列があればそこ、なければ空いた列)
+    const parents = c.parents.filter((p) => known.has(p))
+    parents.forEach((p, k) => {
+      if (lanes.includes(p)) return
+      if (k === 0) lanes[col] = p
+      else {
+        const free = lanes.indexOf(null)
+        if (free >= 0) lanes[free] = p
+        else lanes.push(p)
+      }
+    })
+    while (lanes.length && lanes[lanes.length - 1] === null) lanes.pop()
+    // 下へ抜ける線: ほかのコミットを待っている列はそのまま、このコミットの親へは col から分かれる
+    const lines: GraphRow['lines'] = []
+    before.forEach((h, i) => {
+      if (h && h !== c.hash && lanes[i] === h) lines.push({ from: i, to: i })
+    })
+    lanes.forEach((h, i) => {
+      if (h && parents.includes(h)) lines.push({ from: col, to: i, parent: true })
+    })
+    rows.push({
+      col,
+      lines,
+      ins: waiting,
+      width: Math.max(lanes.length, col + 1, before.length)
+    })
+  }
+  return rows
+}

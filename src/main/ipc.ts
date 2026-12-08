@@ -13,10 +13,15 @@ import {
   gitAddRemote,
   gitRemoveRemote,
   gitSetIdentity,
+  gitGraph,
+  gitBranchAt,
+  gitViewAt,
+  gitDeleteBranch,
+  gitRestore,
   gitSetup
 } from './git'
 import { loadCommands, saveCommands } from './commands'
-import type { GitSetupOptions, SavedCommand } from '../shared/git'
+import type { GitRestoreMode, GitSetupOptions, SavedCommand } from '../shared/git'
 import { previewDocx, previewXlsx, previewPptx } from './previews'
 import { createFile } from './creators'
 import { openInVSCode } from './vscode'
@@ -317,6 +322,15 @@ export function registerIpc(): void {
     gitAddRemote(dir, url, name || 'origin')
   )
   handle('git:removeRemote', (_e, dir: string, name: string) => gitRemoveRemote(dir, name))
+  handle('git:graph', (_e, dir: string, limit?: number) => gitGraph(dir, limit))
+  handle('git:branchAt', (_e, dir: string, name: string, hash: string) =>
+    gitBranchAt(dir, name, hash)
+  )
+  handle('git:viewAt', (_e, dir: string, hash: string) => gitViewAt(dir, hash))
+  handle('git:deleteBranch', (_e, dir: string, name: string) => gitDeleteBranch(dir, name))
+  handle('git:restore', (_e, dir: string, hash: string, mode: GitRestoreMode) =>
+    gitRestore(dir, hash, mode)
+  )
   handle('git:identity', (_e, dir: string, name: string, email: string) =>
     gitSetIdentity(dir, name, email)
   )

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#EDA92C"/>
+      <stop offset="1" stop-color="#D98E16"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD565"/>
+      <stop offset="1" stop-color="#FBBB2E"/>
+    </linearGradient>
+  </defs>
+  <!-- 奥の面 (つまみ付き) -->
+  <path d="M24 58a16 16 0 0 1 16-16h52a16 16 0 0 1 11.3 4.7L118 62h98a16 16 0 0 1 16 16v110H24Z" fill="url(#back)"/>
+  <!-- 中の紙 -->
+  <rect x="40" y="74" width="176" height="90" rx="6" fill="#FFFFFF"/>
+  <rect x="40" y="74" width="176" height="90" rx="6" fill="#000" opacity="0.04"/>
+  <!-- 手前の面 -->
+  <path d="M16 104a16 16 0 0 1 16-16h192a16 16 0 0 1 16 16v90a20 20 0 0 1-20 20H36a20 20 0 0 1-20-20Z" fill="url(#front)"/>
+  <!-- 手前の面の上の縁 (光) -->
+  <path d="M32 89h192a15 15 0 0 1 14.6 11.5H17.4A15 15 0 0 1 32 89Z" fill="#FFFFFF" opacity="0.35"/>
+</svg>

@@ -11,6 +11,7 @@ import {
   Workflow
 } from 'lucide-react'
 import { PANE_LABEL, type BrowserPage, type PaneId } from '../lib/layout'
+import appIcon from '../assets/app-icon.svg'
 
 const PANE_ICON: Record<PaneId, typeof FileText> = { tree: FolderTree, list: Files, panel: Eye }
 
@@ -44,7 +45,7 @@ export function Sidebar({
   return (
     <aside className="sidebar">
       <div className="logo" title="File Hub">
-        <span>F</span>
+        <img src={appIcon} alt="File Hub" draggable={false} />
       </div>
 
       <nav className="nav">

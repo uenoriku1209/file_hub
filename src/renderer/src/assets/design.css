@@ -4134,3 +4134,244 @@ code {
   vertical-align: -2px;
   color: var(--muted);
 }
+
+/* ---------------- Git: ブランチと履歴の樹形図 ---------------- */
+
+.gg {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gg-top {
+  display: flex;
+  gap: 8px;
+}
+.gg-top .input {
+  flex: 1;
+  min-width: 0;
+}
+.gg-hint {
+  margin: 0;
+}
+.gg-detached {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.gg-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 520px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 2px 0;
+}
+.gg-row {
+  display: flex;
+  align-items: stretch;
+  min-height: 40px;
+  padding-right: 8px;
+  cursor: pointer;
+}
+.gg-row:hover,
+.gg-item.open .gg-row {
+  background: var(--accent-soft);
+}
+.gg-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.gg-svg {
+  flex: none;
+  overflow: visible;
+}
+.gg-svg path {
+  fill: none;
+  stroke-width: 2;
+}
+.gg-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 0;
+}
+.gg-line1 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.gg-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.gg-row.head .gg-subject {
+  font-weight: 600;
+}
+.gg-meta {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gg-here {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+}
+.gg-ref {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1;
+  max-width: 160px;
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+.gg-ref-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gg-ref-main:disabled {
+  cursor: default;
+}
+.gg-ref.local {
+  color: #2563eb;
+  border-color: color-mix(in srgb, #2563eb 35%, transparent);
+}
+.gg-ref.local.current {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+  font-weight: 600;
+}
+.gg-ref.remote {
+  color: var(--text-2);
+  border-style: dashed;
+}
+.gg-ref.tag {
+  color: #b45309;
+  border-color: color-mix(in srgb, #b45309 35%, transparent);
+}
+.gg-ref.local:not(.current) .gg-ref-main:not(:disabled):hover,
+.gg-ref.remote .gg-ref-main:not(:disabled):hover {
+  text-decoration: underline;
+}
+.gg-ref-x {
+  display: none;
+  padding: 3px 5px 3px 2px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.gg-ref:hover .gg-ref-x {
+  display: inline-flex;
+}
+.gg-ref-x:hover {
+  color: var(--danger);
+}
+.gg-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 10px 12px 0;
+}
+.gg-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gg-btns .btn.on {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.gg-restore {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gg-mode {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.gg-mode.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.gg-mode.danger.on {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.gg-mode span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+.gg-mode small {
+  color: var(--text-2);
+  line-height: 1.45;
+}
+.gg-mode input {
+  margin-top: 3px;
+}
+.btn.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+.callout.warn {
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.gg-more {
+  align-self: center;
+}
+
+/* アプリのアイコン (フォルダ) */
+.sidebar .logo {
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+.sidebar .logo img {
+  width: 34px;
+  height: 34px;
+  display: block;
+  user-select: none;
+}
